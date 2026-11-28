@@ -1,0 +1,21 @@
+{
+  "name": "itgel-gangan-uvul-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Итгэл Entertainment — Ганган Өвөл эвентийн Facebook Messenger AI чатбот",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "chat": "node --env-file-if-exists=.env scripts/chat.js",
+    "setup-profile": "node --env-file-if-exists=.env scripts/setup-profile.js",
+    "test": "node --test \"tests/**/*.test.js\"",
+    "dev": "vercel dev"
+  },
+  "dependencies": {
+    "@upstash/redis": "^1.35.0",
+    "@vercel/functions": "^3.0.0",
+    "openai": "^7.0.0"
+  }
+}
