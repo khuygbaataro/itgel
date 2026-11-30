@@ -7,7 +7,7 @@ import {
 } from './booking.js';
 import {
   acquireUserLock, allowBookingAttempt, appendHistory, claimBookingFingerprint, deleteUserData, getFullTables,
-  getTableRequestStats, getUserBookingIds, isPaused, markProcessed, pauseBot, releaseBookingFingerprint, resumeBot,
+  getTableRequestStats, getUserBookingIds, isPaused, markAgentActive, markProcessed, pauseBot, releaseBookingFingerprint, resumeBot,
   saveBooking, updateBooking,
 } from './store.js';
 
@@ -24,6 +24,8 @@ export const PAYLOADS = {
 const WELCOME = 'Сайн байна уу 😊 Ганган Өвөл шинэ жилийн цэнгүүнд оролцох уу?';
 const HANDOFF_TEXT = `За, манай менежер удахгүй танд хариулна 🙏 Яаралтай бол ${EVENT.phones[0]} руу залгаарай.`;
 const RESUME_TEXT = 'Сайн байна уу 😊 Юугаар туслах вэ?';
+/** Page-ийн ажилтан чатад анх бичих үед хэрэглэгчид илгээнэ */
+export const AGENT_JOINED_TEXT = 'Манай ажилтан чатанд нэмэгдлээ 🙂';
 const ERROR_TEXT = `Уучлаарай, түр саатал гарлаа 🙏 Дахиад бичээд үзээрэй, эсвэл ${EVENT.phones[0]} руу залгаарай.`;
 
 /**
@@ -34,14 +36,9 @@ const ERROR_TEXT = `Уучлаарай, түр саатал гарлаа 🙏 Д
 export async function handleMessagingEvent(evt, deps) {
   const message = evt.message;
 
-  // 1) Page-ээс илгээсэн мессежийн echo: хүн менежер хариулсан бол ботыг түр зогсооно
+  // 1) Page-ээс илгээсэн мессежийн echo: ажилтан бичсэн бол бот түр зогсоно
   if (message?.is_echo) {
-    const fromBot = message.metadata === BOT_METADATA || (config.fbAppId && String(message.app_id) === String(config.fbAppId));
-    const psid = evt.recipient?.id;
-    if (!fromBot && psid) {
-      await pauseBot(psid);
-      if (message.text) await appendHistory(psid, [{ role: 'assistant', content: `[Менежер] ${message.text}` }]);
-    }
+    await handleAgentEcho(evt, deps).catch((err) => console.error('[bot] ажилтны echo боловсруулж чадсангүй:', err));
     return;
   }
 
@@ -67,6 +64,37 @@ export async function handleMessagingEvent(evt, deps) {
     // Redis, Graph API гэх мэт гэнэтийн алдаа: хэрэглэгчийг хариугүй орхихгүй
     console.error('[bot] алдаа:', err);
     await deps.messenger.sendText(psid, ERROR_TEXT).catch((e) => console.error('[bot] алдааны мессеж илгээж чадсангүй:', e.message));
+  } finally {
+    await release().catch(() => {});
+  }
+}
+
+/**
+ * Ажилтан Page inbox-оос хэрэглэгчид бичлээ. Бот ажилтны сүүлчийн мессежээс хойш
+ * config.agentPauseMinutes минут чимээгүй байна. Анх орж ирэхэд хэрэглэгчид мэдэгдэнэ.
+ */
+async function handleAgentEcho(evt, { messenger }) {
+  const message = evt.message;
+  const fromBot = message.metadata === BOT_METADATA || (config.fbAppId && String(message.app_id) === String(config.fbAppId));
+  const psid = evt.recipient?.id;
+  if (fromBot || !psid) return;
+  if (message.mid && !(await markProcessed(message.mid).catch(() => true))) return;
+
+  // Ботыг шууд зогсооно (түгжээ хүлээхгүй) — бот яг одоо хариулт бэлдэж байвал тэр хариулт илгээгдэхгүй
+  const joined = await markAgentActive(psid);
+  console.log(`[agent] ${psid}: ажилтан ${joined ? 'чатад орлоо' : 'бичлээ'}, бот ${config.agentPauseMinutes} мин чимээгүй`);
+  if (joined) {
+    await messenger.sendText(psid, AGENT_JOINED_TEXT).catch((err) => console.error('[agent] мэдэгдэл илгээж чадсангүй:', err.message));
+  }
+
+  // Ажилтны бичснийг түүхэнд хадгална — бот дахин идэвхжихэд юу ярьсныг мэдэж байна
+  const lines = [];
+  if (message.text) lines.push({ role: 'assistant', content: `[Ажилтан] ${message.text.slice(0, 2000)}` });
+  if (joined) lines.push({ role: 'assistant', content: AGENT_JOINED_TEXT });
+  if (!lines.length) return;
+  const release = await acquireUserLock(psid, { waitMs: 60000 });
+  try {
+    await appendHistory(psid, lines);
   } finally {
     await release().catch(() => {});
   }
@@ -160,6 +188,15 @@ async function handleUserEvent(psid, evt, { messenger, reply = generateReply, no
     }
   }
 
+  // Бот бодож байх хооронд ажилтан чатад орсон бол ботын хариултыг илгээхгүй (зөвхөн захиалгын баталгааг)
+  if (await isPaused(psid).catch(() => false)) {
+    console.log(`[bot] ${psid}: ажилтан чатад орсон тул ботын хариултыг илгээсэнгүй`);
+    result = { text: '' };
+    after.photos.clear();
+    after.link = false;
+    after.handoff = null;
+  }
+
   const bookedText = after.bookingId
     ? `Баярлалаа! Таны хүсэлтийг хүлээж авлаа (#${after.bookingId}). Манай менежер удахгүй залгаж баталгаажуулна 😊`
     : '';
@@ -244,7 +281,7 @@ async function handoff(psid, messenger, notify, reason) {
   await pauseBot(psid);
   console.log(`[handoff] ${psid}: ${reason}`);
   const name = await Promise.resolve(messenger.getUserName?.(psid)).catch(() => null);
-  await notify(`🙋 <b>Менежер хэрэгтэй</b>\n${name ? `Хэрэглэгч: ${escapeHtml(name)}\n` : ''}Шалтгаан: ${escapeHtml(reason)}\n👉 Page-ийн inbox-оос хариулна уу. Бот энэ хүнд ${config.operatorPauseHours} цаг чимээгүй байна.`);
+  await notify(`🙋 <b>Менежер хэрэгтэй</b>\n${name ? `Хэрэглэгч: ${escapeHtml(name)}\n` : ''}Шалтгаан: ${escapeHtml(reason)}\n👉 Page-ийн inbox-оос хариулна уу. Бот таныг бичихийг ${config.operatorPauseHours} цаг хүлээнэ, та бичсэнээс хойш ${config.agentPauseMinutes} минут чимээгүй байна.`);
 }
 
 /** Ботын бэлэн текстийг илгээгээд түүхэнд хадгална */

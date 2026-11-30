@@ -27,7 +27,7 @@ const send = (extra) => handleMessagingEvent(
   { messenger, notify },
 );
 
-console.log('Ганган Өвөл чатбот — локал туршилт. Гарах: /exit, ботыг сэргээх: /resume\n');
+console.log('Ганган Өвөл чатбот — локал туршилт. Гарах: /exit, ботыг сэргээх: /resume, ажилтнаар бичих: /admin <текст>\n');
 await send({ postback: { payload: PAYLOADS.GET_STARTED, title: 'Эхлэх' } });
 
 const rl = readline.createInterface({ input, output });
@@ -35,6 +35,15 @@ while (true) {
   const line = (await rl.question('\n👤 ')).trim();
   if (!line) continue;
   if (line === '/exit') break;
+  if (line.startsWith('/admin ')) {
+    // Page inbox-оос ажилтан бичсэнийг дуурайна
+    console.log(`   👩‍💼 (ажилтан): ${line.slice(7)}`);
+    await handleMessagingEvent(
+      { sender: { id: 'page' }, recipient: { id: PSID }, timestamp: Date.now(), message: { is_echo: true, mid: `local-admin-${++n}`, app_id: 263902037430900, text: line.slice(7) } },
+      { messenger, notify },
+    );
+    continue;
+  }
   if (line === '/resume') { await send({ postback: { payload: PAYLOADS.RESUME_BOT, title: 'resume' } }); continue; }
   await send({ message: { mid: `local-${++n}`, text: line } });
 }

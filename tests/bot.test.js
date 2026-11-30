@@ -11,7 +11,7 @@ const { verifySignature } = await import('../src/signature.js');
 const { splitText } = await import('../src/messenger.js');
 const { buildInstructions } = await import('../src/prompt.js');
 const { generateReply } = await import('../src/ai.js');
-const { handleMessagingEvent, PAYLOADS } = await import('../src/bot.js');
+const { handleMessagingEvent, PAYLOADS, AGENT_JOINED_TEXT } = await import('../src/bot.js');
 const store = await import('../src/store.js');
 const { GET, POST } = await import('../api/webhook.js');
 
@@ -236,12 +236,123 @@ test('AI менежерт шилжүүлбэл бот чимээгүй болж,
   assert.equal(await store.isPaused('u-hand'), false);
 });
 
-test('page-ээс хүн хариулбал (echo) бот түр зогсоно, ботын өөрийн echo-г үл тооно', async () => {
+const botEcho = (psid, text) => ({ sender: { id: 'page' }, recipient: { id: psid }, message: { is_echo: true, mid: crypto.randomUUID(), app_id: 111, metadata: 'itgel-bot', text } });
+const agentEcho = (psid, text, mid = crypto.randomUUID()) => ({ sender: { id: 'page' }, recipient: { id: psid }, message: { is_echo: true, mid, app_id: 263902037430900, text } });
+const countingReply = () => { const r = async () => { r.n++; return { text: 'бот хариулав' }; }; r.n = 0; return r; };
+
+test('ботын өөрийн echo ботыг зогсоохгүй', async () => {
   const m = fakeMessenger();
-  await handleMessagingEvent({ sender: { id: 'page' }, recipient: { id: 'u-echo' }, message: { is_echo: true, app_id: 111, metadata: 'itgel-bot', text: 'bot' } }, { messenger: m });
+  await handleMessagingEvent(botEcho('u-echo', 'bot'), { messenger: m });
   assert.equal(await store.isPaused('u-echo'), false);
-  await handleMessagingEvent({ sender: { id: 'page' }, recipient: { id: 'u-echo' }, message: { is_echo: true, app_id: 263902037430900, text: 'Сайн байна уу, менежер байна' } }, { messenger: m });
-  assert.equal(await store.isPaused('u-echo'), true);
+  assert.equal(m.log.length, 0);
+});
+
+test('ажилтан анх бичихэд бот зогсож, "ажилтан нэмэгдлээ" гэж ганц удаа хэлнэ', async () => {
+  const m = fakeMessenger();
+  const reply = countingReply();
+  await handleMessagingEvent(userMsg('u-ag', 'сайн уу'), { messenger: m, reply });
+  assert.equal(reply.n, 1);
+
+  await handleMessagingEvent(agentEcho('u-ag', 'Сайн байна уу, би Сараа байна'), { messenger: m });
+  assert.equal(await store.isPaused('u-ag'), true);
+  await handleMessagingEvent(agentEcho('u-ag', 'Хэдүүлээ ирэх вэ?'), { messenger: m });
+  assert.deepEqual(m.texts(), ['бот хариулав', AGENT_JOINED_TEXT], 'мэдэгдэл ганц удаа');
+
+  await handleMessagingEvent(userMsg('u-ag', '8 хүн'), { messenger: m, reply });
+  assert.equal(reply.n, 1, 'ажилтан ярьж байхад AI дуудахгүй');
+  assert.equal(m.texts().length, 2);
+
+  const h = (await store.getHistory('u-ag')).map((x) => x.content);
+  assert.deepEqual(h.slice(-4), ['[Ажилтан] Сайн байна уу, би Сараа байна', AGENT_JOINED_TEXT, '[Ажилтан] Хэдүүлээ ирэх вэ?', '8 хүн']);
+});
+
+test('бот ажилтны сүүлчийн мессежээс 10 минутын дараа дахин хариулна', async (t) => {
+  const t0 = Date.UTC(2026, 11, 10, 3, 0);
+  t.mock.timers.enable({ apis: ['Date'], now: t0 });
+  const m = fakeMessenger();
+  const reply = countingReply();
+  const min = 60_000;
+
+  await handleMessagingEvent(agentEcho('u-slide', 'Сайн байна уу'), { messenger: m });
+  t.mock.timers.setTime(t0 + 9 * min);
+  await handleMessagingEvent(userMsg('u-slide', 'асуулт 1'), { messenger: m, reply });
+  assert.equal(reply.n, 0, '9 минутад чимээгүй');
+
+  await handleMessagingEvent(agentEcho('u-slide', 'За тэгье'), { messenger: m }); // 9 дэх минутад дахин бичлээ
+  t.mock.timers.setTime(t0 + 18 * min);
+  await handleMessagingEvent(userMsg('u-slide', 'асуулт 2'), { messenger: m, reply });
+  assert.equal(reply.n, 0, 'ажилтны сүүлчийн мессежээс 9 мин — чимээгүй');
+
+  t.mock.timers.setTime(t0 + 19 * min + 1000);
+  await handleMessagingEvent(userMsg('u-slide', 'асуулт 3'), { messenger: m, reply });
+  assert.equal(reply.n, 1, '10 мин өнгөрсний дараа бот хариулна');
+  assert.equal(m.texts().filter((x) => x === AGENT_JOINED_TEXT).length, 1);
+
+  // Бот идэвхжсэний дараа ажилтан дахин орж ирвэл дахин мэдэгдэнэ
+  await handleMessagingEvent(agentEcho('u-slide', 'Би буцаад ирлээ'), { messenger: m });
+  assert.equal(m.texts().filter((x) => x === AGENT_JOINED_TEXT).length, 2);
+});
+
+test('давхар ирсэн болон зэрэг ирсэн ажилтны echo-оос нэг л мэдэгдэл', async () => {
+  const m = fakeMessenger();
+  await handleMessagingEvent(agentEcho('u-agdup', 'сайн уу', 'mid-ag'), { messenger: m });
+  await handleMessagingEvent(agentEcho('u-agdup', 'сайн уу', 'mid-ag'), { messenger: m });
+  const h = (await store.getHistory('u-agdup')).filter((x) => x.content === '[Ажилтан] сайн уу');
+  assert.ok(h.length <= 1, 'давхар echo түүхэнд давхардахгүй');
+
+  const m2 = fakeMessenger();
+  await Promise.all([1, 2, 3].map((i) => handleMessagingEvent(agentEcho('u-agpar', `мессеж ${i}`), { messenger: m2 })));
+  assert.deepEqual(m2.texts(), [AGENT_JOINED_TEXT]);
+});
+
+test('бот бодож байх хооронд ажилтан орвол ботын хариулт илгээгдэхгүй', async () => {
+  const m = fakeMessenger();
+  // Echo нь тусдаа webhook-оор ирнэ: бот түгжээ барьж байх хооронд ажилтан бичнэ
+  let echo;
+  const reply = async () => {
+    echo = handleMessagingEvent(agentEcho('u-agrace', 'Би хариулъя'), { messenger: m });
+    await new Promise((r) => setImmediate(r));
+    return { text: 'ботын хоцорсон хариулт' };
+  };
+  await handleMessagingEvent(userMsg('u-agrace', 'үнэ хэд вэ'), { messenger: m, reply });
+  await echo;
+  assert.ok((await store.getHistory('u-agrace')).some((x) => x.content === '[Ажилтан] Би хариулъя'));
+  assert.deepEqual(m.texts(), [AGENT_JOINED_TEXT]);
+});
+
+test('захиалга бүртгэгдсэн үед ажилтан орсон ч хэрэглэгч захиалгын дугаараа авна', async () => {
+  const m = fakeMessenger();
+  const notify = fakeNotify(true);
+  const inner = scriptedReply([['submit_booking_request', { tables: [36], people: 4, phone: '99112255' }]], 'ботын текст');
+  let echo;
+  const reply = async (history, opts) => {
+    const out = await inner(history, opts);
+    echo = handleMessagingEvent(agentEcho('u-race2', 'Сайн байна уу'), { messenger: m });
+    await new Promise((r) => setImmediate(r));
+    return out;
+  };
+  await handleMessagingEvent(userMsg('u-race2', 'тийм'), { messenger: m, reply, notify });
+  await echo;
+  assert.equal(notify.sent.length, 1);
+  assert.equal(m.texts()[0], AGENT_JOINED_TEXT);
+  assert.match(m.texts()[1], /#GU-/);
+  assert.ok(!m.texts().includes('ботын текст'));
+});
+
+test('менежер рүү шилжүүлсний дараа ажилтан бичвэл 10 минутын горимд шилжинэ', async (t) => {
+  const t0 = Date.UTC(2026, 11, 10, 5, 0);
+  t.mock.timers.enable({ apis: ['Date'], now: t0 });
+  const m = fakeMessenger();
+  const notify = fakeNotify(true);
+  await handleMessagingEvent({ sender: { id: 'u-h2' }, timestamp: 1, postback: { payload: PAYLOADS.OPERATOR } }, { messenger: m, notify });
+  assert.match(notify.sent[0], /10 минут/);
+  t.mock.timers.setTime(t0 + 60 * 60_000);
+  assert.equal(await store.isPaused('u-h2'), true, 'ажилтан бичээгүй бол хүлээсээр');
+
+  await handleMessagingEvent(agentEcho('u-h2', 'Сайн байна уу'), { messenger: m });
+  assert.equal(m.texts().at(-1), AGENT_JOINED_TEXT);
+  t.mock.timers.setTime(t0 + 71 * 60_000);
+  assert.equal(await store.isPaused('u-h2'), false);
 });
 
 test('давхар ирсэн ижил mid-ийг алгасна', async () => {

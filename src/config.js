@@ -1,5 +1,8 @@
 const env = process.env;
 
+/** Тоон тохиргоо: буруу эсвэл хоосон бол анхны утгыг авна */
+const positive = (v, d) => (Number(v) > 0 ? Number(v) : d);
+
 export const config = {
   openaiApiKey: env.OPENAI_API_KEY,
   openaiModel: env.OPENAI_MODEL || 'gpt-6.1-terra',
@@ -21,7 +24,10 @@ export const config = {
   redisUrl: env.UPSTASH_REDIS_REST_URL || env.KV_REST_API_URL,
   redisToken: env.UPSTASH_REDIS_REST_TOKEN || env.KV_REST_API_TOKEN,
 
-  operatorPauseHours: Number(env.OPERATOR_PAUSE_HOURS || 12),
+  /** Хэрэглэгч "менежертэй ярих" гэвэл ажилтан бичих хүртэл бот хэдэн цаг хүлээх вэ */
+  operatorPauseHours: positive(env.OPERATOR_PAUSE_HOURS, 12),
+  /** Page-ийн ажилтан чатад бичсэнээс хойш бот хэдэн минут чимээгүй байх вэ (ажилтан бичих бүрт дахин тоологдоно) */
+  agentPauseMinutes: positive(env.AGENT_PAUSE_MINUTES, 10),
   historyMaxMessages: 30,
   historyTtlDays: 7,
   /** Нэг хэрэглэгч 24 цагт хэдэн захиалгын хүсэлт илгээж болох вэ (spam-аас хамгаална) */

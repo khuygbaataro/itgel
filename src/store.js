@@ -102,16 +102,34 @@ export async function appendHistory(psid, messages, s = getStore()) {
 
 // --- Оператор горим (бот түр зогсох) ---
 const pauseKey = (psid) => `pause:${psid}`;
-export async function pauseBot(psid, hours = config.operatorPauseHours, s = getStore()) {
-  await s.set(pauseKey(psid), { since: Date.now() }, Math.round(hours * 3600));
+const agentKey = (psid) => `agent:${psid}`;
+export async function pauseBot(psid, seconds = config.operatorPauseHours * 3600, s = getStore()) {
+  await s.set(pauseKey(psid), { since: Date.now() }, Math.round(seconds));
 }
-export async function resumeBot(psid, s = getStore()) { await s.del(pauseKey(psid)); }
+export async function resumeBot(psid, s = getStore()) {
+  await s.del(pauseKey(psid));
+  await s.del(agentKey(psid));
+}
 export async function isPaused(psid, s = getStore()) { return (await s.get(pauseKey(psid))) != null; }
+
+/**
+ * Page-ийн ажилтан чатад бичлээ: ботыг `seconds` хугацаанд зогсооно (бичих бүрт дахин тоологдоно).
+ * Ажилтан энэ чатад шинээр орж ирсэн бол true (тэр үед л "ажилтан нэмэгдлээ" гэж мэдэгдэнэ).
+ */
+export async function markAgentActive(psid, seconds = config.agentPauseMinutes * 60, s = getStore()) {
+  const ttl = Math.round(seconds);
+  const now = Date.now();
+  const joined = await s.setIfAbsent(agentKey(psid), now, ttl); // атомар: зэрэг ирсэн echo-оос нэг л удаа мэдэгдэнэ
+  if (!joined) await s.set(agentKey(psid), now, ttl);
+  await s.set(pauseKey(psid), { since: now, by: 'agent' }, ttl);
+  return joined;
+}
 
 /** Хэрэглэгчийн ярианы мэдээллийг устгана (мэдээлэл устгах хүсэлт). Захиалгын бүртгэл менежерт үлдэнэ. */
 export async function deleteUserData(psid, s = getStore()) {
   await s.del(historyKey(psid));
   await s.del(pauseKey(psid));
+  await s.del(agentKey(psid));
 }
 
 // --- Давхар ирсэн webhook-ийг шүүх ---
