@@ -10,6 +10,7 @@
   "scripts": {
     "chat": "node --env-file-if-exists=.env scripts/chat.js",
     "setup-profile": "node --env-file-if-exists=.env scripts/setup-profile.js",
+    "telegram": "node --env-file-if-exists=.env scripts/telegram-setup.js",
     "test": "node --test \"tests/**/*.test.js\"",
     "dev": "vercel dev"
   },

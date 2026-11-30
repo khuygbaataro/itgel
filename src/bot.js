@@ -1,7 +1,15 @@
-import { config, EVENT } from './config.js';
+import { config, EVENT, TABLES } from './config.js';
 import { generateReply } from './ai.js';
 import { BOT_METADATA } from './messenger.js';
-import { appendHistory, deleteUserData, isPaused, markProcessed, pauseBot, resumeBot } from './store.js';
+import { sendTelegram } from './telegram.js';
+import {
+  escapeHtml, formatBookingNotification, formatMoney, newBookingId, normalizePhone, pad, validateBooking,
+} from './booking.js';
+import {
+  acquireUserLock, allowBookingAttempt, appendHistory, claimBookingFingerprint, deleteUserData, getFullTables,
+  getTableRequestStats, getUserBookingIds, isPaused, markProcessed, pauseBot, releaseBookingFingerprint, resumeBot,
+  saveBooking, updateBooking,
+} from './store.js';
 
 /** Энэ үгийг бичвэл хэрэглэгчийн хадгалсан мэдээлэл устна (public/data-deletion.html-д заасан) */
 const DELETE_KEYWORDS = new Set(['УСТГАХ', 'USTGAH', 'DELETE']);
@@ -21,18 +29,18 @@ const ERROR_TEXT = `Уучлаарай, түр саатал гарлаа 🙏 Д
 /**
  * Webhook-ийн нэг messaging event-ийг боловсруулна.
  * @param {object} evt entry[].messaging[] доторх event
- * @param {{messenger: ReturnType<import('./messenger.js').createMessenger>, reply?: typeof generateReply}} deps
+ * @param {{messenger: ReturnType<import('./messenger.js').createMessenger>, reply?: typeof generateReply, notify?: typeof sendTelegram}} deps
  */
-export async function handleMessagingEvent(evt, { messenger, reply = generateReply }) {
+export async function handleMessagingEvent(evt, deps) {
   const message = evt.message;
 
-  // 1) Page-ээс илгээсэн мессежийн echo: хүн оператор хариулсан бол ботыг түр зогсооно
+  // 1) Page-ээс илгээсэн мессежийн echo: хүн менежер хариулсан бол ботыг түр зогсооно
   if (message?.is_echo) {
     const fromBot = message.metadata === BOT_METADATA || (config.fbAppId && String(message.app_id) === String(config.fbAppId));
     const psid = evt.recipient?.id;
     if (!fromBot && psid) {
       await pauseBot(psid);
-      if (message.text) await appendHistory(psid, [{ role: 'assistant', content: `[Оператор] ${message.text}` }]);
+      if (message.text) await appendHistory(psid, [{ role: 'assistant', content: `[Менежер] ${message.text}` }]);
     }
     return;
   }
@@ -42,7 +50,30 @@ export async function handleMessagingEvent(evt, { messenger, reply = generateRep
 
   // Facebook заримдаа нэг event-ийг давтан илгээдэг
   const eventId = message?.mid || (evt.postback ? `pb:${psid}:${evt.timestamp}` : null);
-  if (eventId && !(await markProcessed(eventId))) return;
+  if (eventId) {
+    const fresh = await markProcessed(eventId).catch((err) => {
+      console.error('[store] давхардал шалгаж чадсангүй:', err.message);
+      return true; // Redis унасан ч хэрэглэгчид хариулна
+    });
+    if (!fresh) return;
+  }
+
+  // Нэг хэрэглэгчийн мессежүүдийг дарааллаар нь боловсруулна
+  let release = async () => {};
+  try {
+    release = await acquireUserLock(psid);
+    await handleUserEvent(psid, evt, deps);
+  } catch (err) {
+    // Redis, Graph API гэх мэт гэнэтийн алдаа: хэрэглэгчийг хариугүй орхихгүй
+    console.error('[bot] алдаа:', err);
+    await deps.messenger.sendText(psid, ERROR_TEXT).catch((e) => console.error('[bot] алдааны мессеж илгээж чадсангүй:', e.message));
+  } finally {
+    await release().catch(() => {});
+  }
+}
+
+async function handleUserEvent(psid, evt, { messenger, reply = generateReply, notify = sendTelegram }) {
+  const message = evt.message;
 
   // 2) Postback (Эхлэх товч, цэс)
   const payload = evt.postback?.payload;
@@ -52,7 +83,7 @@ export async function handleMessagingEvent(evt, { messenger, reply = generateRep
     return;
   }
   if (payload === PAYLOADS.OPERATOR) {
-    await pauseBot(psid);
+    await handoff(psid, messenger, notify, 'Хэрэглэгч цэснээс менежертэй ярихыг хүссэн');
     await say(psid, messenger, HANDOFF_TEXT);
     return;
   }
@@ -69,53 +100,151 @@ export async function handleMessagingEvent(evt, { messenger, reply = generateRep
     return;
   }
 
-  // 3) Оператор ярьж байгаа бол бот хөндлөнгөөс оролцохгүй
+  // 3) Менежер ярьж байгаа бол бот хөндлөнгөөс оролцохгүй
+  const text = describeUserMessage(message, evt);
   if (await isPaused(psid)) {
-    const t = describeUserMessage(message, evt);
-    if (t) await appendHistory(psid, [{ role: 'user', content: t }]);
+    if (text) await appendHistory(psid, [{ role: 'user', content: text.slice(0, 2000) }]);
     return;
   }
-
-  const text = describeUserMessage(message, evt);
   if (!text) return;
 
   await messenger.senderAction(psid, 'mark_seen');
   await messenger.senderAction(psid, 'typing_on');
 
-  const history = await appendHistory(psid, [{ role: 'user', content: text }]);
+  const history = await appendHistory(psid, [{ role: 'user', content: text.slice(0, 2000) }]);
+  const fullTables = await getFullTables().catch((err) => {
+    console.error('[store] дүүрсэн ширээ уншиж чадсангүй:', err);
+    return [...TABLES.defaultFullTables];
+  });
+
+  // AI-ийн дуудсан хэрэгслүүд: захиалгын хэрэгслийг шууд гүйцэтгэнэ, илгээх зүйлсийг хариултын дараа илгээнэ
+  const after = { photos: new Set(), link: false, handoff: null, bookingId: null };
+  const executeTool = async (name, args) => {
+    switch (name) {
+      case 'check_booking': {
+        const v = validateBooking(args, fullTables);
+        return v.ok
+          ? `OK: ${v.tables.map(pad).join(', ')}, ${v.zone} бүс, ${v.people} хүн × ${formatMoney(v.price)} = нийт ${formatMoney(v.total)}`
+          : `АЛДАА: ${v.error}`;
+      }
+      case 'submit_booking_request': {
+        const out = await submitBooking(psid, args, { fullTables, notify, messenger });
+        const id = out.match(/^БҮРТГЭГДЛЭЭ #(GU-\w+)/)?.[1];
+        if (id) after.bookingId = id;
+        return out;
+      }
+      case 'send_photos':
+        if (['seatmap', 'poster', 'venue'].includes(args.set)) after.photos.add(args.set);
+        return 'Зураг таны текстийн дараа илгээгдэнэ.';
+      case 'share_booking_link':
+        after.link = true;
+        return 'Линк таны текстийн дараа тусдаа мессежээр очно. Линкийг текстэд бүү бич.';
+      case 'handoff_to_operator':
+        after.handoff = String(args.reason || '').slice(0, 300);
+        return 'Менежер рүү шилжүүллээ. Хэрэглэгчид менежер удахгүй хариулна гэж нэг өгүүлбэрээр хэл.';
+      default:
+        return 'Ийм хэрэгсэл байхгүй.';
+    }
+  };
 
   let result;
   try {
-    result = await reply(history);
+    result = await reply(history, { executeTool, fullTables });
   } catch (err) {
     console.error('[ai] алдаа:', err);
-    await messenger.sendText(psid, ERROR_TEXT);
-    return;
+    result = { text: '' };
+    // Захиалга бүртгэгдсэн бол хэрэглэгчид заавал мэдэгдэнэ (доор), үгүй бол уучлалт гуйна
+    if (!after.bookingId) {
+      await messenger.sendText(psid, ERROR_TEXT);
+      return;
+    }
   }
 
-  const handoffAction = result.actions.find((a) => a.name === 'handoff_to_operator');
-  const replyText = result.text || (handoffAction ? HANDOFF_TEXT : '');
-
+  const bookedText = after.bookingId
+    ? `Баярлалаа! Таны хүсэлтийг хүлээж авлаа (#${after.bookingId}). Манай менежер удахгүй залгаж баталгаажуулна 😊`
+    : '';
+  const replyText = result.text || bookedText || (after.handoff != null ? HANDOFF_TEXT : '');
   if (replyText) {
     await messenger.sendText(psid, replyText);
     await appendHistory(psid, [{ role: 'assistant', content: replyText }]);
   }
-
-  const sentPhotoSets = new Set();
-  for (const a of result.actions) {
-    if (a.name === 'send_photos' && !sentPhotoSets.has(a.args.set)) {
-      sentPhotoSets.add(a.args.set);
-      await messenger.sendPhotos(psid, a.args.set);
-    }
-  }
-  if (result.actions.some((a) => a.name === 'share_booking_link')) {
+  for (const set of after.photos) await messenger.sendPhotos(psid, set);
+  if (after.link) {
     await messenger.sendText(psid, EVENT.bookingUrl);
     await appendHistory(psid, [{ role: 'assistant', content: EVENT.bookingUrl }]);
   }
-  if (handoffAction) {
-    console.log(`[handoff] ${psid}: ${handoffAction.args.reason}`);
-    await pauseBot(psid);
+  if (after.handoff != null) await handoff(psid, messenger, notify, after.handoff || 'AI шилжүүлсэн');
+}
+
+/** Захиалгын хүсэлтийг шалгаж, хадгалж, Telegram руу мэдэгдэнэ. AI-д буцах текст. */
+async function submitBooking(psid, args, { fullTables, notify, messenger, now = Date.now() }) {
+  if (now >= EVENT.bookingClosesAt) {
+    return `АЛДАА: Чатаар захиалга авах хугацаа дууссан. ${EVENT.phones.join(', ')} руу залгахыг зөвлө.`;
   }
+  const v = validateBooking(args, fullTables);
+  if (!v.ok) return `АЛДАА: ${v.error}`;
+  const phone = normalizePhone(args.phone);
+  if (!phone) return 'АЛДАА: Утасны дугаар буруу байна. 8 оронтой дугаар (жишээ нь 99112233) асуу.';
+
+  const draft = { tables: v.tables, people: v.people, phone };
+  if (!(await claimBookingFingerprint(psid, draft))) {
+    return 'Энэ хүсэлт аль хэдийн бүртгэгдсэн. Дахин бүү бүртгэ — менежер удахгүй залгана гэж хэл.';
+  }
+  if (!(await allowBookingAttempt(psid))) {
+    await releaseBookingFingerprint(psid, draft);
+    return `АЛДАА: Өнөөдөр хэт олон хүсэлт илгээсэн байна. Менежерийн утас ${EVENT.phones.join(', ')} руу залгахыг зөвлө.`;
+  }
+
+  const [customerName, tableHistory, userPrevious] = await Promise.all([
+    Promise.resolve(messenger.getUserName?.(psid)).catch(() => null),
+    getTableRequestStats(v.tables).catch(() => []),
+    getUserBookingIds(psid).catch(() => []),
+  ]);
+
+  const booking = {
+    id: newBookingId(),
+    psid,
+    tables: v.tables,
+    zone: v.zone,
+    people: v.people,
+    price: v.price,
+    total: v.total,
+    phone,
+    customerName: customerName || null,
+    createdAt: Date.now(),
+    notified: false,
+  };
+  // Эхлээд хадгална — Telegram унасан ч алдагдахгүй. Redis унасан ч Telegram-аар мэдэгдэнэ.
+  let saved = true;
+  try {
+    await saveBooking(booking);
+  } catch (err) {
+    saved = false;
+    console.error(`[booking] ${booking.id} Redis-д хадгалж чадсангүй:`, err);
+  }
+
+  let text = formatBookingNotification(booking, { tableHistory, userPrevious });
+  if (!saved) text += '\n\n⚠️ Энэ хүсэлт системд хадгалагдсангүй — энэ мессежийг хадгална уу.';
+  const notified = await notify(text);
+  if (notified && saved) await updateBooking(booking.id, { notified: true }).catch(() => {});
+  if (!notified) console.error(`[booking] ${booking.id} Telegram мэдэгдэл очсонгүй!`);
+
+  if (!saved && !notified) {
+    await releaseBookingFingerprint(psid, draft).catch(() => {});
+    return `АЛДАА: Системийн алдаагаар хүсэлт бүртгэгдсэнгүй. Уучлалт гуйгаад ${EVENT.phones.join(', ')} руу залгахыг хүс.`;
+  }
+
+  const summary = `${booking.tables.map(pad).join(', ')}, ${booking.people} хүн, нийт ${formatMoney(booking.total)}, утас ${phone}`;
+  return notified
+    ? `БҮРТГЭГДЛЭЭ #${booking.id} (${summary}). Менежер удахгүй ${phone} руу залгаж баталгаажуулаад дансны мэдээлэл өгнө гэж хэрэглэгчид хэл.`
+    : `БҮРТГЭГДЛЭЭ #${booking.id} (${summary}), гэхдээ менежерт мэдэгдэл очсонгүй. Хэрэглэгчээс ${EVENT.phones[0]} руу залгаж #${booking.id} дугаараа хэлэхийг эелдгээр хүс.`;
+}
+
+async function handoff(psid, messenger, notify, reason) {
+  await pauseBot(psid);
+  console.log(`[handoff] ${psid}: ${reason}`);
+  const name = await Promise.resolve(messenger.getUserName?.(psid)).catch(() => null);
+  await notify(`🙋 <b>Менежер хэрэгтэй</b>\n${name ? `Хэрэглэгч: ${escapeHtml(name)}\n` : ''}Шалтгаан: ${escapeHtml(reason)}\n👉 Page-ийн inbox-оос хариулна уу. Бот энэ хүнд ${config.operatorPauseHours} цаг чимээгүй байна.`);
 }
 
 /** Ботын бэлэн текстийг илгээгээд түүхэнд хадгална */

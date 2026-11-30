@@ -9,6 +9,7 @@ async function graph(path, body) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) {
     const err = await res.text();
@@ -51,10 +52,20 @@ export function createMessenger() {
       const files = PHOTO_SETS[set] || [];
       if (!config.publicBaseUrl) { console.warn('PUBLIC_BASE_URL тохируулаагүй тул зураг илгээхгүй'); return; }
       for (const f of files) {
+        // ?v= — зургийг шинэчлэхэд Facebook хуучин хувилбарыг cache-ээс явуулахгүй
         await send(psid, {
-          attachment: { type: 'image', payload: { url: `${config.publicBaseUrl}/images/${f}`, is_reusable: true } },
+          attachment: { type: 'image', payload: { url: `${config.publicBaseUrl}/images/${f}?v=${config.assetVersion}` } },
         });
       }
+    },
+
+    /** Хэрэглэгчийн Facebook нэр (менежерт мэдэгдэхэд). Олдохгүй бол null. */
+    async getUserName(psid) {
+      const url = `https://graph.facebook.com/${config.graphApiVersion}/${encodeURIComponent(psid)}?fields=first_name,last_name&access_token=${encodeURIComponent(config.fbPageAccessToken)}`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      if (!res.ok) return null;
+      const p = await res.json();
+      return [p.first_name, p.last_name].filter(Boolean).join(' ') || null;
     },
   };
 }

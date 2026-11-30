@@ -10,20 +10,44 @@ export const config = {
   fbVerifyToken: env.FB_VERIFY_TOKEN,
   graphApiVersion: env.GRAPH_API_VERSION || 'v23.0',
 
+  telegramBotToken: env.TELEGRAM_BOT_TOKEN,
+  telegramChatId: env.TELEGRAM_CHAT_ID,
+  telegramWebhookSecret: env.TELEGRAM_WEBHOOK_SECRET,
+
   publicBaseUrl: (env.PUBLIC_BASE_URL || (env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${env.VERCEL_PROJECT_PRODUCTION_URL}` : '')).replace(/\/$/, ''),
+  /** Зургийн URL-д залгана — Facebook хуучин зургийг cache-лэхээс сэргийлнэ */
+  assetVersion: (env.VERCEL_GIT_COMMIT_SHA || 'dev').slice(0, 7),
 
   redisUrl: env.UPSTASH_REDIS_REST_URL || env.KV_REST_API_URL,
   redisToken: env.UPSTASH_REDIS_REST_TOKEN || env.KV_REST_API_TOKEN,
 
   operatorPauseHours: Number(env.OPERATOR_PAUSE_HOURS || 12),
-  historyMaxMessages: 20,
+  historyMaxMessages: 30,
   historyTtlDays: 7,
+  /** Нэг хэрэглэгч 24 цагт хэдэн захиалгын хүсэлт илгээж болох вэ (spam-аас хамгаална) */
+  maxBookingsPerDay: 5,
 };
 
 export const EVENT = {
   bookingUrl: 'https://www.itgelevent.mn/events/690fdd48-b2e6-42cc-8ea7-877a2b0c7d78#booking',
   mapUrl: 'https://maps.app.goo.gl/89zaoHkV8UF4zUyX7',
   phones: ['8511-1381', '9941-1272'],
+  /** Чатаар захиалга авахаа зогсоох цаг: 2026.12.25 18:00 (Улаанбаатар) = 10:00 UTC */
+  bookingClosesAt: Date.UTC(2026, 11, 25, 10, 0),
+};
+
+/** Ширээ, бүс, үнийн дүрэм */
+export const TABLES = {
+  count: 40,
+  zones: {
+    A: { from: 1, to: 20, price: 440000 },
+    B: { from: 21, to: 40, price: 400000 },
+  },
+  minPeople: 2,
+  maxPerTable: 12,
+  maxTables: 2,
+  /** Redis-д жагсаалт үүсээгүй үеийн дүүрсэн ширээнүүд (2026.11.30-ны ширээний зургаар) */
+  defaultFullTables: [7, 8, 9, 16, 22, 23, 24],
 };
 
 /** Илгээх зургийн багцууд (public/images доторх файлууд) */

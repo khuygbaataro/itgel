@@ -1,70 +1,116 @@
 # Ганган Өвөл — Messenger AI чатбот
 
-Итгэл Entertainment-ийн Facebook page-д "Ганган Өвөл" нэгдсэн цэнгүүний (2026.12.25, B Event Hall) талаар асуусан хүмүүст AI хариулж, ширээ захиалах линк рүү хөтөлнө.
+Итгэл Entertainment-ийн Facebook page-д "Ганган Өвөл" нэгдсэн цэнгүүний (2026.12.25, B Event Hall) талаар асуусан хүмүүстэй хүн шиг ярилцаж, **ширээ захиалгын хүсэлт авч Telegram руу мэдэгдэнэ**.
 
 ```
-Messenger → Facebook Webhook → Vercel (api/webhook.js) → OpenAI (data/event.md мэдээллийн сантай) → Send API → Messenger
+Messenger → Webhook (Vercel) → OpenAI → хариу Messenger руу
+                                  └─ захиалгын хүсэлт → Redis-д хадгална → Telegram бүлэгт мэдэгдэнэ
 ```
+
+## Захиалгын урсгал
+
+1. Бот: "Сайн байна уу 😊 Ганган Өвөл шинэ жилийн цэнгүүнд оролцох уу?"
+2. "Ширээ захиалах уу? Та хэдүүлээ оролцох вэ?" — нэг ширээнд 2–12 хүн, 12-оос олон бол 2 ширээ (24 хүртэл).
+3. Ширээний зургийг илгээгээд "бүс, ширээний дугаараа сонгоорой" гэнэ.
+4. Ширээ, хүний тоо, утсыг цуглуулж, серверт шалгана (ширээ байгаа эсэх, дүүрсэн эсэх, бүс, хүний тоо, утасны формат) → нийт үнийг хэлээд "Зөв үү?" гэж баталгаажуулна.
+5. "Тийм" гэвэл Redis-д хадгалж, **Telegram бүлэгт мэдэгдэл** очно. Хэрэглэгч #GU-XXXXXX дугаар авна.
+6. Менежер залгаж баталгаажуулаад дансны мэдээлэл өгнө.
+
+Telegram мэдэгдэлд: ширээ, бүс, хүний тоо, нийт үнэ, утас, Facebook нэр, тухайн ширээнд өмнө нь ирсэн хүсэлт (давхар захиалгын анхааруулга), тухайн хэрэглэгчийн өмнөх хүсэлтүүд.
+
+### Telegram командууд (менежерүүдийн бүлэгт)
+| Команд | Үйлдэл |
+|---|---|
+| `/full 7 8 9` | Ширээг дүүрсэн болгоно — бот цаашид санал болгохгүй, захиалга авахгүй |
+| `/free 7` | Ширээг дахин нээнэ |
+| `/tables` | Дүүрсэн ширээний жагсаалт |
+| `/bookings` | Сүүлийн 10 хүсэлт |
+
+Анхны дүүрсэн ширээ (2026.11.30-ны зургаар): №07, 08, 09, 16, 22, 23, 24.
+
+## Эрсдэл ба хамгаалалт
+
+| Эрсдэл | Хамгаалалт |
+|---|---|
+| Дүүрсэн ширээг захиалах | Сервер `/full` жагсаалтаар шалгаж татгалзана; бот "баталгаажлаа" гэж хэзээ ч хэлэхгүй, менежер залгаж баталгаажуулна |
+| Хоёр хүн нэг ширээг зэрэг авах | Telegram мэдэгдэлд "энэ ширээнд өмнө нь хүсэлт ирсэн" анхааруулга |
+| AI буруу үнэ бодох | Үнийг сервер бодно (`check_booking`), AI зөвхөн дамжуулна |
+| Telegram унах | Хүсэлт эхлээд Redis-д хадгалагдана, 3 удаа дахин оролдоно; болохгүй бол хэрэглэгчээс залгахыг хүснэ, `/bookings`-д ⚠️ тэмдэгтэй харагдана |
+| Redis унах | Telegram-аар мэдэгдсээр байна; хоёулаа унавал хэрэглэгчээс залгахыг хүснэ |
+| Давхар бүртгэл | Ижил хүсэлтийг 10 минутад нэг л удаа; Facebook-ийн давхар webhook-ийг шүүнэ |
+| Spam | Нэг хэрэглэгч өдөрт 5 хүсэлт хүртэл |
+| Хурдан дараалан бичих ("12" → "99112233") | Нэг хэрэглэгчийн мессежийг түгжээгээр дараалуулна |
+| AI бүртгэсний дараа алдаа гаргах | Хэрэглэгчид захиалгын дугаартай баталгаа заавал очно |
+| Эвент дууссаны дараа | 12.25 18:00-оос хойш чатаар захиалга авахгүй |
+| Telegram команд хулгайгаар илгээх | Нууц token + зөвхөн тохируулсан бүлгээс |
+| Хуучин ширээний зургийг Facebook cache-лэх | Зургийн URL-д commit хувилбар залгана |
 
 ## Бүтэц
 
 | Файл | Үүрэг |
 |---|---|
-| `data/event.md` | **Мэдээллийн сан** — үнэ, цаг, уран бүтээлчид, цэс. Мэдээлэл өөрчлөгдвөл зөвхөн үүнийг засна |
-| `src/prompt.js` | Ботын зан төлөв: найрсаг өнгө, борлуулалт, үнэн байх дүрэм, операторт шилжүүлэх нөхцөл |
-| `src/ai.js` | OpenAI Responses API + хэрэгслүүд (захиалгын товч, зураг, оператор) |
+| `data/event.md` | **Мэдээллийн сан** — үнэ, цаг, уран бүтээлчид, цэс |
+| `src/prompt.js` | Ботын зан төлөв, захиалгын урсгал |
+| `src/booking.js` | Захиалгын дүрэм, үнэ, утас шалгах, Telegram мэдэгдлийн формат |
 | `src/bot.js` | Мессеж боловсруулах гол логик |
-| `src/messenger.js` | Facebook Send API |
-| `src/store.js` | Ярианы түүх, операторын төлөв (Upstash Redis) |
-| `api/webhook.js` | Vercel function — webhook |
-| `public/images/` | Постер, танхимын зураг, ширээний зураг |
-| `scripts/chat.js` | Терминал дээр турших |
-| `scripts/setup-profile.js` | "Эхлэх" товч, мэндчилгээ, цэс тохируулах |
-
-## Ботын ажиллагаа
-
-- Яг хүн шиг богино, найрсаг, кирилл монголоор бичнэ. Латинаар бичсэнийг ойлгоно. Мессеж доор товч гаргахгүй.
-- Хүний тоог хэлбэл нийт үнийг бодож, захиалгын линкийг энгийн текстээр явуулна.
-- Постер, танхимын зураг, ширээний байршлын зураг илгээж чадна.
-- Мэдээллийн санд байхгүй зүйлийг зохиохгүй. Утасны дугаар өгөх эсвэл операторт шилжүүлнэ.
-- **Операторт шилжүүлэх:** хэрэглэгч хүсвэл, төлбөр/буцаалт/захиалга өөрчлөх, гомдол гарвал → бот тэр хүнд **12 цаг** чимээгүй болно.
-- Page-ийн админ Meta Business Suite inbox-оос **өөрөө хариулбал** бот автоматаар тэр хүнд чимээгүй болно.
-- Хэрэглэгч цэснээс "🤖 AI туслахтай ярих" дарвал бот дахин идэвхжинэ.
+| `src/ai.js` | OpenAI Responses API + хэрэгслүүд |
+| `src/store.js` | Redis: яриа, захиалга, дүүрсэн ширээ, түгжээ |
+| `src/telegram.js` | Telegram руу илгээх |
+| `api/webhook.js` | Messenger webhook |
+| `api/telegram.js` | Telegram админ командууд |
+| `api/health.js` | Тохиргоо шалгах |
+| `public/images/seatmap.png` | Ширээний зураг — шинэчлэх бол энэ файлыг солино |
 
 ## 1. Локал дээр турших
 
 ```powershell
 copy .env.example .env
 ```
-`.env` файлд `OPENAI_API_KEY`-ээ бичээд:
+`.env`-д `OPENAI_API_KEY` бичээд (Telegram тохируулаагүй бол мэдэгдэл терминалд хэвлэгдэнэ):
 ```powershell
 npm run chat
 ```
-
 ```powershell
 npm test
 ```
 
-## 2. Vercel дээр байршуулах
+## 2. Vercel
 
-1. Энэ repo-г GitHub руу push хийгээд Vercel дээр **Add New → Project**-оор import хийнэ (Framework: **Other**).
-2. **Storage → Upstash Redis** (Marketplace) үүсгээд project-доо холбоно — Redis-ийн env хувьсагчууд автоматаар орно.
-3. **Settings → Environment Variables** дээр `.env.example`-д байгаа утгуудыг оруулна:
-   `OPENAI_API_KEY`, `OPENAI_MODEL`, `FB_APP_ID`, `FB_APP_SECRET`, `FB_PAGE_ACCESS_TOKEN`, `FB_VERIFY_TOKEN`, `PUBLIC_BASE_URL`.
-4. Redeploy хийнэ. Webhook хаяг: `https://<таны-project>.vercel.app/api/webhook`
+1. **Storage → Upstash Redis** үүсгээд project-доо холбоно (**заавал** — Redis-гүй бол захиалга найдвартай хадгалагдахгүй).
+2. **Settings → Environment Variables**: `OPENAI_API_KEY`, `OPENAI_MODEL`, `FB_APP_ID`, `FB_APP_SECRET`, `FB_PAGE_ACCESS_TOKEN`, `FB_VERIFY_TOKEN`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_WEBHOOK_SECRET`.
+3. Redeploy хийгээд шалгана: `https://itgel.vercel.app/api/health` → `"ok": true`
 
-## 3. Meta (Facebook) тохиргоо
+## 3. Telegram
 
-1. developers.facebook.com → таны app → **Messenger → Messenger API Settings**.
-2. **Access Tokens:** Итгэл Entertainment page-ээ холбоод **Page access token** үүсгэнэ → `FB_PAGE_ACCESS_TOKEN`.
-3. **Webhooks:** Callback URL = `https://<таны-project>.vercel.app/api/webhook`, Verify token = `FB_VERIFY_TOKEN`-д бичсэн утга → **Verify and save**.
-4. Page дээр дараах webhook field-үүдийг **Subscribe** хийнэ: `messages`, `messaging_postbacks`, `message_echoes`.
-5. "Эхлэх" товч, мэндчилгээ, цэсийг тохируулна (`.env`-д token байхад):
+1. Telegram-д **@BotFather** → `/newbot` → token-ийг `TELEGRAM_BOT_TOKEN`-д.
+2. Менежерүүдийн бүлэг үүсгээд ботыг нэмнэ. Бүлэгт `/start` гэж бичнэ.
+3. Бүлгийн ID-г авна (`.env`-д token бичсэн байхад):
+   ```powershell
+   npm run telegram -- chat-id
+   ```
+   Гарсан `TELEGRAM_CHAT_ID=-100...` утгыг Vercel-д нэмээд redeploy.
+4. Админ командуудыг холбоно (`.env`-д `TELEGRAM_WEBHOOK_SECRET`, `PUBLIC_BASE_URL=https://itgel.vercel.app` байх):
+   ```powershell
+   npm run telegram -- webhook
+   ```
+5. Тест мэдэгдэл:
+   ```powershell
+   npm run telegram -- test
+   ```
+
+## 4. Meta (Facebook)
+
+1. **Messenger API Settings → Webhooks**: Callback URL `https://itgel.vercel.app/api/webhook`, Verify token = `FB_VERIFY_TOKEN`.
+2. Page дээр subscribe: `messages`, `messaging_postbacks`, `message_echoes`.
+3. "Эхлэх" товч, мэндчилгээ, цэс:
    ```powershell
    npm run setup-profile
    ```
-6. **Чухал — App Review:** App Development горимд байхад зөвхөн app-д эрхтэй хүмүүс (admin, developer, tester) ботод бичиж чадна. Олон нийтэд нээхийн тулд `pages_messaging` эрхийг **Advanced Access**-тэй болгож App Review өгөөд, app-аа **Live** болгоно. Хянах хугацаа хэд хоног болдог тул эрт эхлүүлээрэй.
+4. **App settings → Basic**: Privacy Policy URL `https://itgel.vercel.app/privacy`, User data deletion `https://itgel.vercel.app/data-deletion`.
+5. **App Review**: `pages_messaging` Advanced Access авч app-аа **Live** болгоно. Түүнээс өмнө зөвхөн app-д эрхтэй хүмүүс ботод бичиж чадна.
 
-## Мэдээлэл шинэчлэх
+## Менежер ярих үед
 
-`data/event.md`-г засаад commit/push хийхэд Vercel автоматаар дахин deploy хийнэ.
+- Хэрэглэгч хүсвэл, төлбөр/буцаалт/гомдол гарвал бот менежер рүү шилжүүлж, Telegram-д "🙋 Менежер хэрэгтэй" мэдэгдэл очно. Бот тэр хүнд 12 цаг чимээгүй болно.
+- Page inbox-оос менежер өөрөө хариулбал бот автоматаар чимээгүй болно.
+- Хэрэглэгч цэснээс "🤖 AI туслахтай ярих" дарвал бот дахин идэвхжинэ.

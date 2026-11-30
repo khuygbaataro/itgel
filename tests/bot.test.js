@@ -12,19 +12,40 @@ const { splitText } = await import('../src/messenger.js');
 const { buildInstructions } = await import('../src/prompt.js');
 const { generateReply } = await import('../src/ai.js');
 const { handleMessagingEvent, PAYLOADS } = await import('../src/bot.js');
-const { isPaused } = await import('../src/store.js');
-const { GET } = await import('../api/webhook.js');
+const store = await import('../src/store.js');
+const { GET, POST } = await import('../api/webhook.js');
 
 function fakeMessenger() {
   const log = [];
   return {
     log,
+    texts: () => log.filter((x) => x.type === 'text').map((x) => x.text),
     async senderAction() {},
     async sendText(psid, text) { log.push({ type: 'text', psid, text }); },
     async sendPhotos(psid, set) { log.push({ type: 'photos', psid, set }); },
+    async getUserName() { return 'Бат Болд'; },
   };
 }
-const userMsg = (psid, text, mid) => ({ sender: { id: psid }, recipient: { id: 'page' }, message: { mid, text } });
+function fakeNotify(ok = true) {
+  const sent = [];
+  const fn = async (text) => { sent.push(text); return ok; };
+  fn.sent = sent;
+  return fn;
+}
+/** AI-г дуурайна: өгсөн хэрэгслүүдийг дуудаад, үр дүнг нь буцаана */
+function scriptedReply(calls, text = 'ok') {
+  const r = async (history, { executeTool, fullTables }) => {
+    r.history = history;
+    r.fullTables = fullTables;
+    r.outputs = [];
+    for (const [name, args] of calls) r.outputs.push(await executeTool(name, args));
+    return { text: typeof text === 'function' ? text(r.outputs) : text };
+  };
+  return r;
+}
+const userMsg = (psid, text, mid = crypto.randomUUID()) => ({ sender: { id: psid }, recipient: { id: 'page' }, message: { mid, text } });
+
+// ---------- Туслах функцууд ----------
 
 test('гарын үсэг шалгах', () => {
   const body = '{"object":"page"}';
@@ -33,6 +54,7 @@ test('гарын үсэг шалгах', () => {
   assert.equal(verifySignature(body, sig, 'wrong'), false);
   assert.equal(verifySignature(body, null, 'secret'), false);
   assert.equal(verifySignature(body, 'sha256=abcd', 'secret'), false);
+  assert.equal(verifySignature(body, 'sha256=zz', 'secret'), false);
 });
 
 test('урт текстийг 2000 тэмдэгтээр хуваах', () => {
@@ -41,14 +63,18 @@ test('урт текстийг 2000 тэмдэгтээр хуваах', () => {
   assert.ok(parts.length > 1);
   assert.ok(parts.every((p) => p.length <= 2000));
   assert.equal(parts.join(' ').replace(/\s+/g, ' '), text);
+  assert.ok(splitText('а'.repeat(4500)).every((p) => p.length <= 2000)); // зайгүй урт текст
   assert.deepEqual(splitText('богино'), ['богино']);
 });
 
-test('system prompt мэдээллийн сантай, үлдсэн хоног зөв', () => {
-  const p = buildInstructions(new Date('2026-11-28T10:00:00+08:00'));
+test('system prompt: мэдээлэл, дүүрсэн ширээ, үлдсэн хоног', () => {
+  const p = buildInstructions(new Date('2026-11-30T10:00:00+08:00'), { fullTables: [7, 22] });
   assert.match(p, /440,000₮/);
   assert.match(p, /Бооёэ \(Ариунболд\)/);
-  assert.match(p, /27 хоног үлдлээ/);
+  assert.match(p, /25 хоног үлдлээ/);
+  assert.match(p, /Одоогоор дүүрсэн ширээ: №07, №22/);
+  assert.match(p, /24 хүртэл/);
+  assert.match(buildInstructions(new Date('2026-12-26T10:00:00+08:00')), /шинэ захиалга авахгүй/);
 });
 
 test('webhook GET баталгаажуулалт', async () => {
@@ -59,81 +85,240 @@ test('webhook GET баталгаажуулалт', async () => {
   assert.equal(bad.status, 403);
 });
 
-test('generateReply: хэрэгсэл дуудаад эцсийн текст авна', async () => {
+test('webhook POST: object page биш бол 404, буруу JSON 400', async () => {
+  assert.equal((await POST(new Request('https://x', { method: 'POST', body: '{"object":"user"}' }))).status, 404);
+  assert.equal((await POST(new Request('https://x', { method: 'POST', body: 'nope' }))).status, 400);
+});
+
+test('generateReply: хэрэгсэл гүйцэтгээд үр дүнг AI руу буцаана', async () => {
   const calls = [];
   const openai = {
     responses: {
       async create(req) {
         calls.push(req);
         if (calls.length === 1) {
-          return { id: 'r1', output_text: '', output: [{ type: 'function_call', name: 'share_booking_link', arguments: '{}', call_id: 'c1' }] };
+          return { id: 'r1', output_text: '', output: [{ type: 'function_call', name: 'check_booking', arguments: '{"tables":[12],"people":8}', call_id: 'c1' }] };
         }
-        return { id: 'r2', output_text: 'Энэ товчоор захиалаарай!', output: [{ type: 'message' }] };
+        return { id: 'r2', output_text: 'Нийт 3,520,000₮ болно.', output: [{ type: 'message' }] };
       },
     },
   };
-  const r = await generateReply([{ role: 'user', content: 'захиалмаар байна' }], { openai });
-  assert.equal(r.text, 'Энэ товчоор захиалаарай!');
-  assert.deepEqual(r.actions, [{ name: 'share_booking_link', args: {} }]);
+  const executed = [];
+  const r = await generateReply([{ role: 'user', content: '12, 8 хүн' }], {
+    openai, fullTables: [7], executeTool: async (n, a) => { executed.push([n, a]); return 'OK: 3,520,000₮'; },
+  });
+  assert.equal(r.text, 'Нийт 3,520,000₮ болно.');
+  assert.deepEqual(executed, [['check_booking', { tables: [12], people: 8 }]]);
   assert.equal(calls[1].previous_response_id, 'r1');
-  assert.equal(calls[1].input[0].call_id, 'c1');
+  assert.deepEqual(calls[1].input, [{ type: 'function_call_output', call_id: 'c1', output: 'OK: 3,520,000₮' }]);
+  assert.match(calls[0].instructions, /№07/);
 });
 
-test('энгийн асуулт → AI хариулт + захиалгын линк текстээр', async () => {
-  const m = fakeMessenger();
-  let seenHistory;
-  const reply = async (h) => { seenHistory = h; return { text: 'A бүс 440,000₮', actions: [{ name: 'share_booking_link', args: {} }] }; };
-  await handleMessagingEvent(userMsg('u1', 'une hed ve', 'm1'), { messenger: m, reply });
-  assert.deepEqual(seenHistory, [{ role: 'user', content: 'une hed ve' }]);
-  assert.deepEqual(m.log.map((x) => x.text), ['A бүс 440,000₮', 'https://www.itgelevent.mn/events/690fdd48-b2e6-42cc-8ea7-877a2b0c7d78#booking']);
-
-  // Давхар ирсэн ижил mid-ийг алгасна
-  await handleMessagingEvent(userMsg('u1', 'une hed ve', 'm1'), { messenger: m, reply });
-  assert.equal(m.log.length, 2);
-});
-
-test('AI операторт шилжүүлбэл бот чимээгүй болно', async () => {
-  const m = fakeMessenger();
+test('generateReply: хэрэгсэл алдаа шидвэл унахгүй, хязгааргүй давталтгүй', async () => {
   let n = 0;
-  const reply = async () => { n++; return { text: '', actions: [{ name: 'handoff_to_operator', args: { reason: 'буцаалт' } }] }; };
-  await handleMessagingEvent(userMsg('u2', 'мөнгөө буцааж авмаар байна', 'm2'), { messenger: m, reply });
-  assert.equal(await isPaused('u2'), true);
-  assert.match(m.log[0].text, /менежер/);
+  const openai = { responses: { async create() { n++; return { id: `r${n}`, output_text: '', output: [{ type: 'function_call', name: 'check_booking', arguments: 'not json', call_id: `c${n}` }] }; } } };
+  const r = await generateReply([{ role: 'user', content: 'x' }], { openai, executeTool: async () => { throw new Error('boom'); } });
+  assert.equal(r.text, '');
+  assert.ok(n <= 7, `${n} удаа дуудсан`);
+});
 
-  await handleMessagingEvent(userMsg('u2', 'сайн уу?', 'm3'), { messenger: m, reply });
-  assert.equal(n, 1, 'paused үед AI дуудахгүй');
+// ---------- Ботын урсгал ----------
+
+test('Эхлэх товч → нэг богино мэндчилгээ, дараагийн хариултад контекст үлдэнэ', async () => {
+  const m = fakeMessenger();
+  await handleMessagingEvent({ sender: { id: 'u-start' }, timestamp: 9, postback: { payload: PAYLOADS.GET_STARTED } }, { messenger: m });
+  assert.deepEqual(m.texts(), ['Сайн байна уу 😊 Ганган Өвөл шинэ жилийн цэнгүүнд оролцох уу?']);
+  const reply = scriptedReply([]);
+  await handleMessagingEvent(userMsg('u-start', 'тийм'), { messenger: m, reply });
+  assert.match(reply.history.at(-2).content, /оролцох уу/);
+  assert.deepEqual(reply.fullTables, [7, 8, 9, 16, 22, 23, 24]);
+});
+
+test('ширээний зураг: текстийн дараа зураг', async () => {
+  const m = fakeMessenger();
+  const reply = scriptedReply([['send_photos', { set: 'seatmap' }], ['send_photos', { set: 'seatmap' }], ['send_photos', { set: 'hack' }]], 'Энэ зурагнаас сонгоорой 😊');
+  await handleMessagingEvent(userMsg('u-map', 'захиалъя'), { messenger: m, reply });
+  assert.deepEqual(m.log.map((x) => x.type + ':' + (x.set || x.text)), ['text:Энэ зурагнаас сонгоорой 😊', 'photos:seatmap']);
+});
+
+test('захиалга: шалгаад бүртгэж Telegram руу мэдэгдэнэ', async () => {
+  const m = fakeMessenger();
+  const notify = fakeNotify(true);
+  const reply = scriptedReply([
+    ['check_booking', { tables: [12], people: 8 }],
+    ['submit_booking_request', { tables: [12], people: 8, phone: '9911-2233' }],
+  ], (o) => `Баярлалаа! ${o[1].match(/#GU-\w+/)[0]}`);
+  await handleMessagingEvent(userMsg('u-book', 'тийм зөв'), { messenger: m, reply, notify });
+
+  assert.match(reply.outputs[0], /^OK: №12, A бүс, 8 хүн × 440,000₮ = нийт 3,520,000₮/);
+  assert.match(reply.outputs[1], /^БҮРТГЭГДЛЭЭ #GU-/);
+  assert.equal(notify.sent.length, 1);
+  assert.match(notify.sent[0], /№12/);
+  assert.match(notify.sent[0], /99112233/);
+  assert.match(notify.sent[0], /Бат Болд/);
+  assert.match(notify.sent[0], /3,520,000₮/);
+
+  const [saved] = await store.getRecentBookings(1);
+  assert.equal(saved.phone, '99112233');
+  assert.equal(saved.notified, true);
+  assert.match(m.texts()[0], /Баярлалаа! #GU-/);
+
+  // Ижил хүсэлтийг давхар бүртгэхгүй
+  const again = scriptedReply([['submit_booking_request', { tables: [12], people: 8, phone: '99112233' }]]);
+  await handleMessagingEvent(userMsg('u-book', 'дахиад'), { messenger: m, reply: again, notify });
+  assert.match(again.outputs[0], /аль хэдийн бүртгэгдсэн/);
+  assert.equal(notify.sent.length, 1);
+
+  // Өөр хэрэглэгч ижил ширээ авбал менежерт анхааруулна
+  const other = scriptedReply([['submit_booking_request', { tables: [12], people: 2, phone: '88112233' }]]);
+  await handleMessagingEvent(userMsg('u-book2', 'тийм'), { messenger: m, reply: other, notify });
+  assert.match(notify.sent[1], /өмнө нь чатаар хүсэлт ирсэн/);
+  assert.match(notify.sent[1], /№12: 1 хүсэлт, нийт 8 хүн/);
+});
+
+test('захиалга: буруу утас, дүүрсэн ширээ, буруу хүний тоо → бүртгэхгүй', async () => {
+  const m = fakeMessenger();
+  const notify = fakeNotify(true);
+  const reply = scriptedReply([
+    ['submit_booking_request', { tables: [12], people: 8, phone: '1234' }],
+    ['submit_booking_request', { tables: [7], people: 4, phone: '99112233' }],
+    ['submit_booking_request', { tables: [12], people: 15, phone: '99112233' }],
+    ['check_booking', { tables: [20, 21], people: 15 }],
+  ]);
+  await handleMessagingEvent(userMsg('u-bad', 'x'), { messenger: m, reply, notify });
+  assert.match(reply.outputs[0], /АЛДАА: Утасны дугаар/);
+  assert.match(reply.outputs[1], /АЛДАА: №07 ширээ дүүрсэн/);
+  assert.match(reply.outputs[2], /АЛДАА: 15 хүнд 2 ширээ/);
+  assert.match(reply.outputs[3], /АЛДАА: .*нэг бүсэд/);
+  assert.equal(notify.sent.length, 0);
+});
+
+test('захиалга: Telegram унавал хадгалагдаж, хэрэглэгчийг залгахыг хүснэ', async () => {
+  const m = fakeMessenger();
+  const reply = scriptedReply([['submit_booking_request', { tables: [33], people: 2, phone: '95112233' }]]);
+  await handleMessagingEvent(userMsg('u-tgdown', 'тийм'), { messenger: m, reply, notify: fakeNotify(false) });
+  assert.match(reply.outputs[0], /мэдэгдэл очсонгүй.*8511-1381/);
+  const [saved] = await store.getRecentBookings(1);
+  assert.equal(saved.phone, '95112233');
+  assert.equal(saved.notified, false);
+});
+
+test('захиалга: өдөрт 5-аас олон хүсэлт илгээхгүй', async () => {
+  const m = fakeMessenger();
+  const notify = fakeNotify(true);
+  const outs = [];
+  for (let i = 0; i < 7; i++) {
+    const r = scriptedReply([['submit_booking_request', { tables: [30], people: 2 + i, phone: '99001122' }]]);
+    await handleMessagingEvent(userMsg('u-spam', `x${i}`), { messenger: m, reply: r, notify });
+    outs.push(r.outputs[0]);
+  }
+  assert.equal(outs.filter((o) => o.startsWith('БҮРТГЭГДЛЭЭ')).length, 5);
+  assert.match(outs[5], /хэт олон/);
+  assert.equal(notify.sent.length, 5);
+});
+
+test('AI менежерт шилжүүлбэл бот чимээгүй болж, Telegram-д мэдэгдэнэ', async () => {
+  const m = fakeMessenger();
+  const notify = fakeNotify(true);
+  const reply = scriptedReply([['handoff_to_operator', { reason: 'буцаалт' }]], '');
+  await handleMessagingEvent(userMsg('u-hand', 'мөнгөө буцааж авмаар байна'), { messenger: m, reply, notify });
+  assert.equal(await store.isPaused('u-hand'), true);
+  assert.match(m.texts()[0], /менежер/);
+  assert.match(notify.sent[0], /Менежер хэрэгтэй/);
+  assert.match(notify.sent[0], /буцаалт/);
+
+  let called = false;
+  await handleMessagingEvent(userMsg('u-hand', 'сайн уу?'), { messenger: m, reply: async () => { called = true; }, notify });
+  assert.equal(called, false, 'paused үед AI дуудахгүй');
   assert.equal(m.log.length, 1);
 
-  await handleMessagingEvent({ sender: { id: 'u2' }, timestamp: 5, postback: { payload: PAYLOADS.RESUME_BOT } }, { messenger: m, reply });
-  assert.equal(await isPaused('u2'), false);
+  await handleMessagingEvent({ sender: { id: 'u-hand' }, timestamp: 5, postback: { payload: PAYLOADS.RESUME_BOT } }, { messenger: m, notify });
+  assert.equal(await store.isPaused('u-hand'), false);
 });
 
 test('page-ээс хүн хариулбал (echo) бот түр зогсоно, ботын өөрийн echo-г үл тооно', async () => {
   const m = fakeMessenger();
-  await handleMessagingEvent({ sender: { id: 'page' }, recipient: { id: 'u3' }, message: { is_echo: true, app_id: 111, metadata: 'itgel-bot', text: 'bot' } }, { messenger: m });
-  assert.equal(await isPaused('u3'), false);
-  await handleMessagingEvent({ sender: { id: 'page' }, recipient: { id: 'u3' }, message: { is_echo: true, app_id: 263902037430900, text: 'Сайн байна уу, менежер байна' } }, { messenger: m });
-  assert.equal(await isPaused('u3'), true);
+  await handleMessagingEvent({ sender: { id: 'page' }, recipient: { id: 'u-echo' }, message: { is_echo: true, app_id: 111, metadata: 'itgel-bot', text: 'bot' } }, { messenger: m });
+  assert.equal(await store.isPaused('u-echo'), false);
+  await handleMessagingEvent({ sender: { id: 'page' }, recipient: { id: 'u-echo' }, message: { is_echo: true, app_id: 263902037430900, text: 'Сайн байна уу, менежер байна' } }, { messenger: m });
+  assert.equal(await store.isPaused('u-echo'), true);
+});
+
+test('давхар ирсэн ижил mid-ийг алгасна', async () => {
+  const m = fakeMessenger();
+  let n = 0;
+  const reply = async () => { n++; return { text: 'ok' }; };
+  await handleMessagingEvent(userMsg('u-dup', 'hi', 'mid-dup'), { messenger: m, reply });
+  await handleMessagingEvent(userMsg('u-dup', 'hi', 'mid-dup'), { messenger: m, reply });
+  assert.equal(n, 1);
+});
+
+test('нэг хэрэглэгчийн зэрэг ирсэн мессежүүд дарааллаар боловсрогдоно', async () => {
+  const m = fakeMessenger();
+  const seen = [];
+  const reply = async (history) => {
+    seen.push(history.map((h) => h.content).join('|'));
+    await new Promise((r) => setTimeout(r, 150));
+    return { text: `хариу${seen.length}` };
+  };
+  await Promise.all([
+    handleMessagingEvent(userMsg('u-race', '12'), { messenger: m, reply }),
+    new Promise((r) => setTimeout(r, 20)).then(() => handleMessagingEvent(userMsg('u-race', '99112233'), { messenger: m, reply })),
+  ]);
+  assert.deepEqual(seen, ['12', '12|хариу1|99112233']);
+});
+
+test('AI алдаа гарвал хэрэглэгчид уучлалт гуйна', async () => {
+  const m = fakeMessenger();
+  await handleMessagingEvent(userMsg('u-err', 'hi'), { messenger: m, reply: async () => { throw new Error('timeout'); } });
+  assert.match(m.texts()[0], /Уучлаарай/);
+});
+
+test('захиалга бүртгэгдсэний дараа AI алдаа гарвал хэрэглэгчид баталгаа илгээнэ', async () => {
+  const m = fakeMessenger();
+  const notify = fakeNotify(true);
+  const reply = async (history, { executeTool }) => {
+    await executeTool('submit_booking_request', { tables: [36], people: 4, phone: '99887766' });
+    throw new Error('OpenAI timeout');
+  };
+  await handleMessagingEvent(userMsg('u-aifail', 'тийм'), { messenger: m, reply, notify });
+  assert.equal(notify.sent.length, 1);
+  assert.match(m.texts()[0], /хүсэлтийг хүлээж авлаа \(#GU-\w+\)/);
+});
+
+test('Redis бүрэн унавал хэрэглэгчид уучлалт гуйна, унахгүй', async () => {
+  const broken = new Proxy({}, { get: () => async () => { throw new Error('redis down'); } });
+  const original = store.getStore();
+  store.setStore(broken);
+  try {
+    const m = fakeMessenger();
+    await handleMessagingEvent(userMsg('u-redis', 'hi'), { messenger: m, reply: async () => ({ text: 'ok' }) });
+    assert.match(m.texts()[0], /Уучлаарай/);
+  } finally {
+    store.setStore(original);
+  }
 });
 
 test('"УСТГАХ" гэж бичвэл түүх устаж, AI дуудахгүй', async () => {
-  const { getHistory } = await import('../src/store.js');
   const m = fakeMessenger();
-  const reply = async () => ({ text: 'ok', actions: [] });
-  await handleMessagingEvent(userMsg('u5', 'сайн уу', 'm50'), { messenger: m, reply });
-  assert.equal((await getHistory('u5')).length, 2);
-  await handleMessagingEvent(userMsg('u5', ' устгах ', 'm51'), { messenger: m, reply: async () => { throw new Error('AI дуудах ёсгүй'); } });
-  assert.deepEqual(await getHistory('u5'), []);
-  assert.match(m.log.at(-1).text, /устгачихлаа/);
+  await handleMessagingEvent(userMsg('u-del', 'сайн уу'), { messenger: m, reply: async () => ({ text: 'ok' }) });
+  assert.equal((await store.getHistory('u-del')).length, 2);
+  await handleMessagingEvent(userMsg('u-del', ' устгах '), { messenger: m, reply: async () => { throw new Error('AI дуудах ёсгүй'); } });
+  assert.deepEqual(await store.getHistory('u-del'), []);
+  assert.match(m.texts().at(-1), /устгачихлаа/);
 });
 
-test('Эхлэх товч → нэг богино мэндчилгээ, дараагийн хариултад контекст үлдэнэ', async () => {
-  const m = fakeMessenger();
-  await handleMessagingEvent({ sender: { id: 'u4' }, timestamp: 9, postback: { payload: PAYLOADS.GET_STARTED } }, { messenger: m });
-  assert.deepEqual(m.log.map((x) => x.text), ['Сайн байна уу 😊 Ганган Өвөл шинэ жилийн цэнгүүнд оролцох уу?']);
+test('эвент эхэлсний дараа чатаар захиалга авахгүй', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 25, 10, 1) });
+  const notify = fakeNotify(true);
+  const reply = scriptedReply([['submit_booking_request', { tables: [35], people: 2, phone: '99112244' }]]);
+  await handleMessagingEvent(userMsg('u-late', 'тийм'), { messenger: fakeMessenger(), reply, notify });
+  assert.match(reply.outputs[0], /хугацаа дууссан/);
+  assert.equal(notify.sent.length, 0);
+});
 
-  let seen;
-  await handleMessagingEvent(userMsg('u4', 'тийм', 'm40'), { messenger: m, reply: async (h) => { seen = h; return { text: 'ok', actions: [] }; } });
-  assert.equal(seen.at(-2).role, 'assistant');
-  assert.match(seen.at(-2).content, /оролцох уу/);
+test('онлайн линк хүсвэл линкийг текстээр явуулна', async () => {
+  const m = fakeMessenger();
+  await handleMessagingEvent(userMsg('u-link', 'онлайнаар'), { messenger: m, reply: scriptedReply([['share_booking_link', {}]], 'За 😊') });
+  assert.deepEqual(m.texts(), ['За 😊', 'https://www.itgelevent.mn/events/690fdd48-b2e6-42cc-8ea7-877a2b0c7d78#booking']);
 });

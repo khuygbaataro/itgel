@@ -4,25 +4,52 @@ import { buildInstructions } from './prompt.js';
 
 let client;
 function getClient() {
-  if (!client) client = new OpenAI({ apiKey: config.openaiApiKey });
+  if (!client) client = new OpenAI({ apiKey: config.openaiApiKey, timeout: 30000, maxRetries: 1 });
   return client;
 }
+
+const tablesSchema = {
+  type: 'array',
+  items: { type: 'integer' },
+  description: 'Ширээний дугаар(ууд), 1–40. 12 хүртэл хүнд 1 ширээ, 13–24 хүнд 2 ширээ.',
+};
 
 export const TOOLS = [
   {
     type: 'function',
-    name: 'share_booking_link',
-    description: 'Захиалгын линкийг таны хариултын дараа тусдаа мессежээр илгээнэ. Хэрэглэгч захиалах сонирхолтой болсон үед дууд.',
-    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    name: 'check_booking',
+    description: 'Ширээ, хүний тоог шалгаж нийт үнийг бодно. Захиалгыг баталгаажуулахаар асуухаас ӨМНӨ заавал дууд. Юу ч бүртгэхгүй.',
+    parameters: {
+      type: 'object',
+      properties: { tables: tablesSchema, people: { type: 'integer', description: 'Нийт хүний тоо' } },
+      required: ['tables', 'people'],
+      additionalProperties: false,
+    },
+    strict: true,
+  },
+  {
+    type: 'function',
+    name: 'submit_booking_request',
+    description: 'Захиалгын хүсэлтийг бүртгэж менежерт мэдэгдэнэ. Зөвхөн хэрэглэгч ширээ, хүний тоо, утсаа өгч, нэгтгэлийг "тийм/зөв" гэж баталгаажуулсны ДАРАА дууд.',
+    parameters: {
+      type: 'object',
+      properties: {
+        tables: tablesSchema,
+        people: { type: 'integer', description: 'Нийт хүний тоо' },
+        phone: { type: 'string', description: 'Хэрэглэгчийн утасны дугаар, бичсэнээр нь' },
+      },
+      required: ['tables', 'people', 'phone'],
+      additionalProperties: false,
+    },
     strict: true,
   },
   {
     type: 'function',
     name: 'send_photos',
-    description: 'Зураг илгээнэ: poster = эвентийн постер (уран бүтээлчид, огноо), venue = B Event Hall танхимын зургууд, seatmap = ширээний байршлын зураг (A/B бүс, тайз).',
+    description: 'Зураг илгээнэ: seatmap = ширээний байршлын зураг (захиалга авахад), poster = эвентийн постер, venue = танхимын зургууд.',
     parameters: {
       type: 'object',
-      properties: { set: { type: 'string', enum: ['poster', 'venue', 'seatmap'] } },
+      properties: { set: { type: 'string', enum: ['seatmap', 'poster', 'venue'] } },
       required: ['set'],
       additionalProperties: false,
     },
@@ -30,8 +57,15 @@ export const TOOLS = [
   },
   {
     type: 'function',
+    name: 'share_booking_link',
+    description: 'Вэбсайтын онлайн захиалгын линкийг илгээнэ. Зөвхөн хэрэглэгч өөрөө онлайнаар захиалъя гэвэл.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    strict: true,
+  },
+  {
+    type: 'function',
     name: 'handoff_to_operator',
-    description: 'Яриаг хүн оператор руу шилжүүлнэ. Бот тэр хэрэглэгчид түр хариулахаа зогсооно.',
+    description: 'Яриаг хүн менежер рүү шилжүүлнэ. Бот тэр хэрэглэгчид түр хариулахаа зогсооно.',
     parameters: {
       type: 'object',
       properties: { reason: { type: 'string', description: 'Шилжүүлж буй шалтгаан, товч' } },
@@ -42,15 +76,17 @@ export const TOOLS = [
   },
 ];
 
+const MAX_TOOL_ROUNDS = 5;
+
 /**
  * Хэрэглэгчийн мессежэнд хариулт гаргана.
  * @param {{role:'user'|'assistant', content:string}[]} history өмнөх яриа (сүүлийн мессеж орсон)
- * @returns {Promise<{text:string, actions:{name:string, args:object}[]}>}
+ * @param {{executeTool: (name:string, args:object) => Promise<string>, fullTables?: number[], openai?: any, now?: Date}} opts
+ * @returns {Promise<{text:string}>}
  */
-export async function generateReply(history, { openai = getClient(), now = new Date() } = {}) {
-  const instructions = buildInstructions(now);
-  const actions = [];
-  let texts = [];
+export async function generateReply(history, { executeTool, fullTables = [], openai = getClient(), now = new Date() }) {
+  const instructions = buildInstructions(now, { fullTables });
+  const texts = [];
 
   let response = await openai.responses.create({
     model: config.openaiModel,
@@ -59,18 +95,28 @@ export async function generateReply(history, { openai = getClient(), now = new D
     tools: TOOLS,
   });
 
-  // Хэрэгсэл дуудсан бол үр дүнг буцааж өгөөд эцсийн текстийг авна (дээд тал нь 3 удаа)
-  for (let i = 0; i < 3; i++) {
+  for (let round = 0; ; round++) {
     if (response.output_text) texts.push(response.output_text);
     const calls = (response.output || []).filter((o) => o.type === 'function_call');
     if (calls.length === 0) break;
+    if (round >= MAX_TOOL_ROUNDS) {
+      console.warn('[ai] хэрэгсэл дуудах хязгаар хэтэрлээ');
+      break;
+    }
 
-    const outputs = calls.map((call) => {
+    const outputs = [];
+    for (const call of calls) {
       let args = {};
-      try { args = JSON.parse(call.arguments || '{}'); } catch { /* ignore */ }
-      actions.push({ name: call.name, args });
-      return { type: 'function_call_output', call_id: call.call_id, output: toolResult(call.name) };
-    });
+      try { args = JSON.parse(call.arguments || '{}'); } catch { /* буруу JSON → хоосон */ }
+      let output;
+      try {
+        output = await executeTool(call.name, args);
+      } catch (err) {
+        console.error(`[ai] ${call.name} алдаа:`, err);
+        output = 'Системийн алдаа гарлаа. Хэрэглэгчээс уучлалт гуйгаад менежерийн утсыг өг.';
+      }
+      outputs.push({ type: 'function_call_output', call_id: call.call_id, output: String(output) });
+    }
 
     response = await openai.responses.create({
       model: config.openaiModel,
@@ -80,16 +126,6 @@ export async function generateReply(history, { openai = getClient(), now = new D
       tools: TOOLS,
     });
   }
-  if (response.output_text && !texts.includes(response.output_text)) texts.push(response.output_text);
 
-  return { text: texts.join('\n\n').trim(), actions };
-}
-
-function toolResult(name) {
-  switch (name) {
-    case 'share_booking_link': return 'Линк таны хариултын дараа тусдаа мессежээр очно. Линкийг текстэд дахин бүү бич.';
-    case 'send_photos': return 'Зураг илгээгдэнэ.';
-    case 'handoff_to_operator': return 'Оператор руу шилжүүллээ. Хэрэглэгчид оператор удахгүй хариулна гэж богино хэл.';
-    default: return 'ok';
-  }
+  return { text: [...new Set(texts)].join('\n\n').trim() };
 }
