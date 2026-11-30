@@ -1,7 +1,11 @@
 import { config, EVENT } from './config.js';
 import { generateReply } from './ai.js';
 import { BOT_METADATA } from './messenger.js';
-import { appendHistory, getHistory, isPaused, markProcessed, pauseBot, resumeBot } from './store.js';
+import { appendHistory, deleteUserData, isPaused, markProcessed, pauseBot, resumeBot } from './store.js';
+
+/** Энэ үгийг бичвэл хэрэглэгчийн хадгалсан мэдээлэл устна (public/data-deletion.html-д заасан) */
+const DELETE_KEYWORDS = new Set(['УСТГАХ', 'USTGAH', 'DELETE']);
+const DELETED_TEXT = 'Таны ярианы мэдээллийг устгачихлаа ✅ Асуух зүйл гарвал хэзээ ч бичээрэй.';
 
 export const PAYLOADS = {
   GET_STARTED: 'GET_STARTED',
@@ -9,25 +13,10 @@ export const PAYLOADS = {
   RESUME_BOT: 'RESUME_BOT',
 };
 
-export const MAIN_QUICK_REPLIES = [
-  { content_type: 'text', title: '💰 Үнэ', payload: 'ASK' },
-  { content_type: 'text', title: '🎤 Уран бүтээлчид', payload: 'ASK' },
-  { content_type: 'text', title: '🍽 Цэс', payload: 'ASK' },
-  { content_type: 'text', title: '🎟 Захиалах', payload: 'ASK' },
-  { content_type: 'text', title: '👤 Оператор', payload: PAYLOADS.OPERATOR },
-];
-
-const WELCOME = `Сайн байна уу! 🎄✨ Итгэл Entertainment-ийн "Ганган Өвөл" нэгдсэн цэнгүүнд тавтай морил!
-
-📅 2026.12.25, 18:00–23:00
-📍 B Event Hall, Хороолол эцэст
-💺 A бүс 440,000₮ · B бүс 400,000₮ (хоол, ундаа багтсан)
-
-Танд юугаар туслах вэ?`;
-
-const HANDOFF_TEXT = `Таны хүсэлтийг оператор руу шилжүүллээ 🙏 Манай ажилтан удахгүй танд хариулна. Яаралтай бол ${EVENT.phones.join(', ')} дугаарт залгаарай.`;
-const RESUME_TEXT = 'AI туслах дахин идэвхжлээ 🤖 Эвентийн талаар юу ч асуугаарай!';
-const ERROR_TEXT = `Уучлаарай, түр алдаа гарлаа 🙏 Дахин бичнэ үү эсвэл ${EVENT.phones.join(', ')} дугаарт залгаарай.`;
+const WELCOME = 'Сайн байна уу 😊 Ганган Өвөл шинэ жилийн цэнгүүнд оролцох уу?';
+const HANDOFF_TEXT = `За, манай менежер удахгүй танд хариулна 🙏 Яаралтай бол ${EVENT.phones[0]} руу залгаарай.`;
+const RESUME_TEXT = 'Сайн байна уу 😊 Юугаар туслах вэ?';
+const ERROR_TEXT = `Уучлаарай, түр саатал гарлаа 🙏 Дахиад бичээд үзээрэй, эсвэл ${EVENT.phones[0]} руу залгаарай.`;
 
 /**
  * Webhook-ийн нэг messaging event-ийг боловсруулна.
@@ -55,21 +44,28 @@ export async function handleMessagingEvent(evt, { messenger, reply = generateRep
   const eventId = message?.mid || (evt.postback ? `pb:${psid}:${evt.timestamp}` : null);
   if (eventId && !(await markProcessed(eventId))) return;
 
-  // 2) Postback болон quick reply товчнууд
-  const payload = evt.postback?.payload || message?.quick_reply?.payload;
+  // 2) Postback (Эхлэх товч, цэс)
+  const payload = evt.postback?.payload;
   if (payload === PAYLOADS.GET_STARTED) {
     await resumeBot(psid);
-    await messenger.sendPhotos(psid, 'poster');
-    await messenger.sendText(psid, WELCOME, MAIN_QUICK_REPLIES);
+    await say(psid, messenger, WELCOME, 'Эхлэх');
     return;
   }
   if (payload === PAYLOADS.OPERATOR) {
-    await handoff(psid, messenger, HANDOFF_TEXT);
+    await pauseBot(psid);
+    await say(psid, messenger, HANDOFF_TEXT);
     return;
   }
   if (payload === PAYLOADS.RESUME_BOT) {
     await resumeBot(psid);
-    await messenger.sendText(psid, RESUME_TEXT, MAIN_QUICK_REPLIES);
+    await say(psid, messenger, RESUME_TEXT);
+    return;
+  }
+
+  // Мэдээлэл устгах хүсэлт
+  if (message?.text && DELETE_KEYWORDS.has(message.text.trim().toUpperCase())) {
+    await deleteUserData(psid);
+    await messenger.sendText(psid, DELETED_TEXT);
     return;
   }
 
@@ -101,7 +97,7 @@ export async function handleMessagingEvent(evt, { messenger, reply = generateRep
   const replyText = result.text || (handoffAction ? HANDOFF_TEXT : '');
 
   if (replyText) {
-    await messenger.sendText(psid, replyText, handoffAction ? undefined : MAIN_QUICK_REPLIES);
+    await messenger.sendText(psid, replyText);
     await appendHistory(psid, [{ role: 'assistant', content: replyText }]);
   }
 
@@ -113,7 +109,8 @@ export async function handleMessagingEvent(evt, { messenger, reply = generateRep
     }
   }
   if (result.actions.some((a) => a.name === 'share_booking_link')) {
-    await messenger.sendBookingButtons(psid);
+    await messenger.sendText(psid, EVENT.bookingUrl);
+    await appendHistory(psid, [{ role: 'assistant', content: EVENT.bookingUrl }]);
   }
   if (handoffAction) {
     console.log(`[handoff] ${psid}: ${handoffAction.args.reason}`);
@@ -121,10 +118,11 @@ export async function handleMessagingEvent(evt, { messenger, reply = generateRep
   }
 }
 
-async function handoff(psid, messenger, text) {
-  await pauseBot(psid);
+/** Ботын бэлэн текстийг илгээгээд түүхэнд хадгална */
+async function say(psid, messenger, text, userText) {
   await messenger.sendText(psid, text);
-  await appendHistory(psid, [{ role: 'assistant', content: text }]);
+  const msgs = userText ? [{ role: 'user', content: userText }] : [];
+  await appendHistory(psid, [...msgs, { role: 'assistant', content: text }]);
 }
 
 /** Текст биш мессежийг (стикер, зураг, дуу) AI-д ойлгомжтой тайлбар болгоно */

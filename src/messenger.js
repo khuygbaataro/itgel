@@ -1,4 +1,4 @@
-import { config, EVENT, PHOTO_SETS } from './config.js';
+import { config, PHOTO_SETS } from './config.js';
 
 const BOT_METADATA = 'itgel-bot';
 const MAX_TEXT = 2000;
@@ -43,29 +43,8 @@ export function createMessenger() {
       try { await graph('me/messages', { recipient: { id: psid }, sender_action: action }); } catch (e) { console.warn(e.message); }
     },
 
-    async sendText(psid, text, quickReplies) {
-      const parts = splitText(text);
-      for (let i = 0; i < parts.length; i++) {
-        const msg = { text: parts[i] };
-        if (quickReplies && i === parts.length - 1) msg.quick_replies = quickReplies;
-        await send(psid, msg);
-      }
-    },
-
-    async sendBookingButtons(psid) {
-      await send(psid, {
-        attachment: {
-          type: 'template',
-          payload: {
-            template_type: 'button',
-            text: '🎄 Сул ширээгээ сонгоод эндээс захиалаарай 👇',
-            buttons: [
-              { type: 'web_url', url: EVENT.bookingUrl, title: 'Ширээ захиалах' },
-              { type: 'phone_number', title: `Залгах ${EVENT.phones[0]}`, payload: EVENT.phoneE164 },
-            ],
-          },
-        },
-      });
+    async sendText(psid, text) {
+      for (const part of splitText(text)) await send(psid, { text: part });
     },
 
     async sendPhotos(psid, set) {

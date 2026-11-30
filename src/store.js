@@ -85,6 +85,12 @@ export async function pauseBot(psid, hours = config.operatorPauseHours, s = getS
 export async function resumeBot(psid, s = getStore()) { await s.del(pauseKey(psid)); }
 export async function isPaused(psid, s = getStore()) { return (await s.get(pauseKey(psid))) != null; }
 
+/** Хэрэглэгчийн хадгалсан бүх мэдээллийг устгана (мэдээлэл устгах хүсэлт) */
+export async function deleteUserData(psid, s = getStore()) {
+  await s.del(historyKey(psid));
+  await s.del(pauseKey(psid));
+}
+
 // --- Давхар ирсэн webhook-ийг шүүх ---
 export async function markProcessed(id, s = getStore()) {
   return s.setIfAbsent(`seen:${id}`, 1, 86400);

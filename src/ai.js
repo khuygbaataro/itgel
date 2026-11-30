@@ -12,7 +12,7 @@ export const TOOLS = [
   {
     type: 'function',
     name: 'share_booking_link',
-    description: 'Хэрэглэгчид "Ширээ захиалах" линк болон "Залгах" товчийг илгээнэ. Захиалах сонирхол гарсан үед дууд.',
+    description: 'Захиалгын линкийг таны хариултын дараа тусдаа мессежээр илгээнэ. Хэрэглэгч захиалах сонирхолтой болсон үед дууд.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     strict: true,
   },
@@ -87,7 +87,7 @@ export async function generateReply(history, { openai = getClient(), now = new D
 
 function toolResult(name) {
   switch (name) {
-    case 'share_booking_link': return 'Захиалгын товч хэрэглэгчид илгээгдэнэ. Линкийг текстэд дахин бичих шаардлагагүй.';
+    case 'share_booking_link': return 'Линк таны хариултын дараа тусдаа мессежээр очно. Линкийг текстэд дахин бүү бич.';
     case 'send_photos': return 'Зураг илгээгдэнэ.';
     case 'handoff_to_operator': return 'Оператор руу шилжүүллээ. Хэрэглэгчид оператор удахгүй хариулна гэж богино хэл.';
     default: return 'ok';

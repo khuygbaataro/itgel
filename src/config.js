@@ -24,7 +24,6 @@ export const EVENT = {
   bookingUrl: 'https://www.itgelevent.mn/events/690fdd48-b2e6-42cc-8ea7-877a2b0c7d78#booking',
   mapUrl: 'https://maps.app.goo.gl/89zaoHkV8UF4zUyX7',
   phones: ['8511-1381', '9941-1272'],
-  phoneE164: '+97685111381',
 };
 
 /** Илгээх зургийн багцууд (public/images доторх файлууд) */

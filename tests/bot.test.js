@@ -20,8 +20,7 @@ function fakeMessenger() {
   return {
     log,
     async senderAction() {},
-    async sendText(psid, text, qr) { log.push({ type: 'text', psid, text, qr: !!qr }); },
-    async sendBookingButtons(psid) { log.push({ type: 'booking', psid }); },
+    async sendText(psid, text) { log.push({ type: 'text', psid, text }); },
     async sendPhotos(psid, set) { log.push({ type: 'photos', psid, set }); },
   };
 }
@@ -80,13 +79,13 @@ test('generateReply: хэрэгсэл дуудаад эцсийн текст а�
   assert.equal(calls[1].input[0].call_id, 'c1');
 });
 
-test('энгийн асуулт → AI хариулт + захиалгын товч', async () => {
+test('энгийн асуулт → AI хариулт + захиалгын линк текстээр', async () => {
   const m = fakeMessenger();
   let seenHistory;
   const reply = async (h) => { seenHistory = h; return { text: 'A бүс 440,000₮', actions: [{ name: 'share_booking_link', args: {} }] }; };
   await handleMessagingEvent(userMsg('u1', 'une hed ve', 'm1'), { messenger: m, reply });
   assert.deepEqual(seenHistory, [{ role: 'user', content: 'une hed ve' }]);
-  assert.deepEqual(m.log.map((x) => x.type), ['text', 'booking']);
+  assert.deepEqual(m.log.map((x) => x.text), ['A бүс 440,000₮', 'https://www.itgelevent.mn/events/690fdd48-b2e6-42cc-8ea7-877a2b0c7d78#booking']);
 
   // Давхар ирсэн ижил mid-ийг алгасна
   await handleMessagingEvent(userMsg('u1', 'une hed ve', 'm1'), { messenger: m, reply });
@@ -99,7 +98,7 @@ test('AI операторт шилжүүлбэл бот чимээгүй бол�
   const reply = async () => { n++; return { text: '', actions: [{ name: 'handoff_to_operator', args: { reason: 'буцаалт' } }] }; };
   await handleMessagingEvent(userMsg('u2', 'мөнгөө буцааж авмаар байна', 'm2'), { messenger: m, reply });
   assert.equal(await isPaused('u2'), true);
-  assert.match(m.log[0].text, /оператор/);
+  assert.match(m.log[0].text, /менежер/);
 
   await handleMessagingEvent(userMsg('u2', 'сайн уу?', 'm3'), { messenger: m, reply });
   assert.equal(n, 1, 'paused үед AI дуудахгүй');
@@ -117,9 +116,24 @@ test('page-ээс хүн хариулбал (echo) бот түр зогсоно,
   assert.equal(await isPaused('u3'), true);
 });
 
-test('Эхлэх товч → постер + мэндчилгээ', async () => {
+test('"УСТГАХ" гэж бичвэл түүх устаж, AI дуудахгүй', async () => {
+  const { getHistory } = await import('../src/store.js');
+  const m = fakeMessenger();
+  const reply = async () => ({ text: 'ok', actions: [] });
+  await handleMessagingEvent(userMsg('u5', 'сайн уу', 'm50'), { messenger: m, reply });
+  assert.equal((await getHistory('u5')).length, 2);
+  await handleMessagingEvent(userMsg('u5', ' устгах ', 'm51'), { messenger: m, reply: async () => { throw new Error('AI дуудах ёсгүй'); } });
+  assert.deepEqual(await getHistory('u5'), []);
+  assert.match(m.log.at(-1).text, /устгачихлаа/);
+});
+
+test('Эхлэх товч → нэг богино мэндчилгээ, дараагийн хариултад контекст үлдэнэ', async () => {
   const m = fakeMessenger();
   await handleMessagingEvent({ sender: { id: 'u4' }, timestamp: 9, postback: { payload: PAYLOADS.GET_STARTED } }, { messenger: m });
-  assert.deepEqual(m.log.map((x) => x.type), ['photos', 'text']);
-  assert.equal(m.log[1].qr, true);
+  assert.deepEqual(m.log.map((x) => x.text), ['Сайн байна уу 😊 Ганган Өвөл шинэ жилийн цэнгүүнд оролцох уу?']);
+
+  let seen;
+  await handleMessagingEvent(userMsg('u4', 'тийм', 'm40'), { messenger: m, reply: async (h) => { seen = h; return { text: 'ok', actions: [] }; } });
+  assert.equal(seen.at(-2).role, 'assistant');
+  assert.match(seen.at(-2).content, /оролцох уу/);
 });

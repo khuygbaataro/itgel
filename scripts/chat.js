@@ -12,11 +12,7 @@ if (!process.env.OPENAI_API_KEY) {
 const PSID = 'local-test-user';
 const messenger = {
   async senderAction() {},
-  async sendText(_, text, qr) {
-    console.log(`\n🤖 ${text}`);
-    if (qr) console.log(`   [${qr.map((q) => q.title).join('] [')}]`);
-  },
-  async sendBookingButtons() { console.log('   🔘 [Ширээ захиалах → линк] [Залгах 8511-1381]'); },
+  async sendText(_, text) { console.log(`\n🤖 ${text}`); },
   async sendPhotos(_, set) { console.log(`   🖼  (зураг илгээв: ${set})`); },
 };
 
