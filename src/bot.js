@@ -6,8 +6,8 @@ import { clearAvailabilityCache, getAvailability } from './availability.js';
 import { getItgelClient, ItgelError } from './itgel.js';
 import { seatmapUrl } from './seatmap.js';
 import {
-  escapeHtml, formatBookingNotification, formatMoney, formatOnlineBookingNotification, newBookingId, normalizePhone, pad,
-  splitGuests, validateBooking,
+  escapeHtml, formatBookingNotification, formatMoney, formatOnlineBookingNotification, formatTableSplit, newBookingId, normalizePhone, pad,
+  validateBooking,
 } from './booking.js';
 import {
   acquireUserLock, allowBookingAttempt, appendHistory, claimBookingFingerprint, deleteUserData,
@@ -271,7 +271,7 @@ async function submitBooking(psid, args, { availability, notify, messenger, itge
   const ctx = { psid, v, phone, name, draft, notify, messenger };
   let apiProblem = null;
   if (itgel) {
-    const out = await bookOnline(itgel, availability, idempotencyBase, ctx);
+    const out = await bookOnline(itgel, idempotencyBase, ctx);
     if (!out.systemError) return out;
     apiProblem = out.systemError;
   }
@@ -279,46 +279,41 @@ async function submitBooking(psid, args, { availability, notify, messenger, itge
 }
 
 /**
- * Вэбсайтын системд ширээ бүрийг захиална (13–24 хүн бол 2 захиалга).
- * Систем унасан (503, сүлжээ, түлхүүр буруу) бөгөөд нэг ч захиалга үүсээгүй бол {systemError} буцаана → менежерт дамжуулна.
+ * Вэбсайтын системд захиална — 13–48 хүн бол бүх ширээг нэг захиалгаар (нэг код, нэг гүйлгээ, нэг түгжээ).
+ * Систем унасан (503, сүлжээ, түлхүүр буруу) бол {systemError} буцаана → менежерт дамжуулна.
  */
-async function bookOnline(itgel, availability, idempotencyBase, { psid, v, phone, name, draft, notify, messenger }) {
-  const done = [];
+async function bookOnline(itgel, idempotencyBase, { psid, v, phone, name, draft, notify, messenger }) {
+  const key = `${idempotencyBase}:${v.tables.join('+')}:${v.people}`.slice(0, 200);
+  const book = (idempotencyKey) => itgel.book({ tables: v.tables, guests: v.people, name, phone, idempotencyKey });
+  let b;
   let failure = null;
-  for (const part of splitGuests(v.tables, v.people, availability?.seatsLeft)) {
-    const key = `${idempotencyBase}:${part.table}:${part.guests}`.slice(0, 200);
-    const book = (idempotencyKey) => itgel.book({ table: part.table, guests: part.guests, name, phone, idempotencyKey });
+  try {
     try {
-      let b;
-      try {
-        b = await book(key);
-      } catch (err) {
-        // Энэ түлхүүрийн хуучин захиалга дууссан (хугацаа нь өнгөрсөн) — шинэ түлхүүрээр дахин
-        if (err?.code !== 'INACTIVE') throw err;
-        b = await book(`${key}:${Date.now()}`.slice(-200));
-      }
-      if (!b?.reference || !b?.message) throw new ItgelError('Захиалгын системээс буруу хариу ирлээ.', 'BAD_RESPONSE', 200);
-      done.push({ ...b, table: part.table, guests: part.guests });
+      b = await book(key);
     } catch (err) {
-      failure = err;
-      break;
+      // Энэ түлхүүрийн хуучин захиалга дууссан (хугацаа нь өнгөрсөн) — шинэ түлхүүрээр дахин
+      if (err?.code !== 'INACTIVE') throw err;
+      b = await book(`${key}:${Date.now()}`.slice(-200));
     }
+    if (!b?.reference || !b?.message) throw new ItgelError('Захиалгын системээс буруу хариу ирлээ.', 'BAD_RESPONSE', 200);
+  } catch (err) {
+    failure = err;
   }
   clearAvailabilityCache({ layout: false }); // дараагийн асуултад шинэ төлөв
 
-  const userFacing = failure instanceof ItgelError && !failure.retryable
-    && !['UNAUTHORIZED', 'BAD_RESPONSE', 'JSON', 'CONTENT_TYPE', 'BODY_SIZE'].includes(failure.code)
-    && !/^HTTP_/.test(failure.code);
-  if (failure) console.error(`[booking] ITGEL API: ${failure.code || ''} ${failure.message}`);
-
-  if (!done.length) {
+  if (failure) {
+    console.error(`[booking] ITGEL API: ${failure.code || ''} ${failure.message}`);
     await releaseBookingFingerprint(psid, draft).catch(() => {});
+    const userFacing = failure instanceof ItgelError && !failure.retryable
+      && !['UNAUTHORIZED', 'BAD_RESPONSE', 'JSON', 'CONTENT_TYPE', 'BODY_SIZE'].includes(failure.code)
+      && !/^HTTP_/.test(failure.code);
     if (!userFacing) return { systemError: `${failure?.code || 'ERROR'}: ${failure?.message}` };
     const hint = {
       TAKEN: 'Ширээний төлөв дөнгөж өөрчлөгдсөн. Үүнийг найрсгаар хэлээд хүний тоонд нь тохирох өөр сул ширээ санал болго.',
+      TABLES: 'Ширээний тоо эсвэл бүс хүний тоонд таарахгүй байна. Тайлбарлаад зөв тооны, нэг бүсийн хоосон ширээ сонгуул.',
       UNAVAILABLE_TABLE: 'Өөр ширээ санал болго.',
       TABLE_NOT_FOUND: 'Ширээний дугаарыг (№01–40) дахин асуу.',
-      GUESTS: 'Хүний тоог дахин асуу.',
+      GUESTS: `Хүний тоог дахин асуу. 48-аас олон бол ${EVENT.phones.join(', ')} руу залгахыг зөвлө.`,
       VALIDATION: 'Буруу талбарыг хэрэглэгчээс дахин асуу.',
       EVENT_ENDED: `Захиалга авах боломжгүй. ${EVENT.phones.join(', ')} руу залгахыг зөвлө.`,
       NO_ONLINE_BOOKING: `Утсаар (${EVENT.phones.join(', ')}) захиалахыг зөвлө.`,
@@ -328,41 +323,36 @@ async function bookOnline(itgel, availability, idempotencyBase, { psid, v, phone
   }
 
   const customerName = await Promise.resolve(messenger.getUserName?.(psid)).catch(() => null);
-  const total = done.reduce((s, b) => s + (Number(b.amount) || v.price * b.guests), 0);
   const booking = {
-    id: done[0].reference,
-    references: done.map((b) => b.reference),
+    id: b.reference,
+    references: [b.reference],
     source: 'website',
     status: 'pending',
     psid,
-    tables: done.map((b) => b.table),
+    tables: v.tables,
     zone: v.zone,
-    people: done.reduce((s, b) => s + b.guests, 0),
+    people: Number(b.guests) || v.people,
     price: v.price,
-    total,
+    total: Number(b.amount) || v.total,
     phone,
     name,
     customerName: customerName || null,
-    heldUntil: done[0].heldUntil || null,
+    heldUntil: b.heldUntil || null,
     createdAt: Date.now(),
     notified: false,
   };
-  const missed = failure ? v.tables.filter((t) => !booking.tables.includes(t)) : [];
   try {
     await saveBooking(booking);
   } catch (err) {
     console.error(`[booking] ${booking.id} Redis-д хадгалж чадсангүй (вэбсайтад бүртгэгдсэн):`, err);
   }
-  let text = formatOnlineBookingNotification(booking, done);
-  if (missed.length) text += `\n\n⚠️ ${missed.map(pad).join(', ')} захиалагдсангүй: ${escapeHtml(failure.message)}`;
-  if (await notify(text)) await updateBooking(booking.id, { notified: true }).catch(() => {});
+  if (await notify(formatOnlineBookingNotification(booking, b))) await updateBooking(booking.id, { notified: true }).catch(() => {});
 
-  const refs = done.map((b) => `${b.reference} (${pad(b.table)}, ${b.guests} хүн, ${b.amountText || formatMoney(Number(b.amount))})`).join(', ');
-  const held = done[0].heldUntilText ? ` Суудал ${done[0].heldUntilText} хүртэл түгжигдсэн.` : '';
-  const output = missed.length
-    ? `ХАГАС ЗАХИАЛГА: ${refs} вэбсайтад захиалагдлаа.${held} Харин ${missed.map(pad).join(', ')}: ${failure.message} Үүнийг хэрэглэгчид тайлбарлаад үлдсэн ${v.people - booking.people} хүнд өөр ширээ санал болго (шинэ захиалга болно). Төлбөрийн заавар таны текстийн дараа автоматаар очно — дансны мэдээллийг өөрөө бүү бич.`
-    : `ЗАХИАЛГА ҮҮСЛЭЭ: ${refs}, вэбсайтын системд бүртгэгдлээ.${held} Төлбөрийн заавар (дүн, данс, гүйлгээний утга, хугацаа, код) таны текстийн дараа тусдаа мессежээр автоматаар очно — үүнийг өөрөө бүү давт, дансны мэдээлэл бүү бич. Чи зөвхөн 1 богино өгүүлбэрээр баярлалаа гээд доорх зааврын дагуу хугацаандаа шилжүүлэхийг сануул.`;
-  return { output, bookingId: booking.id, messages: done.map((b) => b.message) };
+  const split = v.tables.length > 1 && b.tables?.length ? ` — ${formatTableSplit(b.tables)}` : '';
+  const summary = `${b.reference} (${v.tables.map(pad).join(', ')}, ${booking.people} хүн, ${b.amountText || formatMoney(booking.total)}${split})`;
+  const held = b.heldUntilText ? ` Суудал ${b.heldUntilText} хүртэл түгжигдсэн.` : '';
+  const output = `ЗАХИАЛГА ҮҮСЛЭЭ: ${summary}, вэбсайтын системд бүртгэгдлээ.${held} Төлбөрийн заавар (дүн, данс, гүйлгээний утга, хугацаа, код) таны текстийн дараа тусдаа мессежээр автоматаар очно — үүнийг өөрөө бүү давт, дансны мэдээлэл бүү бич. Чи зөвхөн 1 богино өгүүлбэрээр баярлалаа гээд доорх зааврын дагуу хугацаандаа шилжүүлэхийг сануул.`;
+  return { output, bookingId: booking.id, messages: [b.message] };
 }
 
 /** Захиалгын хүсэлтийг хадгалж менежерт (Telegram) мэдэгдэнэ — менежер залгаж баталгаажуулна */
@@ -419,7 +409,7 @@ async function recordRequest({ psid, v, phone, name, draft, notify, messenger },
 async function checkBookingStatus(itgel, reference) {
   const ref = String(reference ?? '').trim().toUpperCase();
   if (!itgel) return `Захиалгын төлөвийг чатаар шалгах боломжгүй. Менежер (${EVENT.phones.join(', ')}) хэлж өгнө.`;
-  if (!/^[A-Z0-9-]{4,40}$/.test(ref)) return 'АЛДАА: Захиалгын код буруу байна (жишээ нь ITG07-4321). Кодоо асуу.';
+  if (!/^[A-Z0-9+-]{4,40}$/.test(ref)) return 'АЛДАА: Захиалгын код буруу байна (жишээ нь ITG07-4321 эсвэл ITG07+08-4321). Кодоо асуу.';
   try {
     const b = await itgel.bookingStatus(ref);
     const held = b.status === 'pending' && b.heldUntil

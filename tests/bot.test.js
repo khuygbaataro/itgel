@@ -74,7 +74,7 @@ test('system prompt: мэдээлэл, дүүрсэн ширээ, үлдсэн �
   assert.match(p, /Бооёэ \(Ариунболд\)/);
   assert.match(p, /25 хоног үлдлээ/);
   assert.match(p, /Одоогоор дүүрсэн ширээ: №07, №22/);
-  assert.match(p, /24 хүртэл/);
+  assert.match(p, /37–48 → 4 ширээ/);
   assert.match(buildInstructions(new Date('2026-12-26T10:00:00+08:00')), /шинэ захиалга авахгүй/);
 });
 
@@ -205,7 +205,7 @@ test('захиалга: буруу утас, дүүрсэн ширээ, буру
   await handleMessagingEvent(userMsg('u-bad', 'x'), { messenger: m, reply, notify });
   assert.match(reply.outputs[0], /АЛДАА: Утасны дугаар/);
   assert.match(reply.outputs[1], /АЛДАА: №07 ширээ дүүрсэн/);
-  assert.match(reply.outputs[2], /АЛДАА: 15 хүнд 2 ширээ/);
+  assert.match(reply.outputs[2], /АЛДАА: 15 хүнд яг 2 ширээ/);
   assert.match(reply.outputs[3], /АЛДАА: .*нэг бүсэд/);
   assert.equal(notify.sent.length, 0);
 });

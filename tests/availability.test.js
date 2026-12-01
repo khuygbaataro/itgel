@@ -139,9 +139,9 @@ test('хэсэгчлэн сул ширээнд үлдсэн суудлаас о�
   assert.equal(validateBooking({ tables: [26], people: 2 }, av).ok, true);
   assert.match(validateBooking({ tables: [26], people: 3 }, av).error, /№26-д 2/);
   assert.match(validateBooking({ tables: [7], people: 2 }, av).error, /дүүрсэн/);
-  // 2 ширээ: 12 + 3 = 15 суудал
-  assert.equal(validateBooking({ tables: [25, 28], people: 15 }, av).ok, true);
-  assert.match(validateBooking({ tables: [25, 28], people: 16 }, av).error, /№25-д 3/);
+  // Олон ширээг зөвхөн огт захиалгагүй ширээнүүдээс (ITGEL-ийн дүрэм)
+  assert.equal(validateBooking({ tables: [28, 29], people: 15 }, av).ok, true);
+  assert.match(validateBooking({ tables: [25, 28], people: 15 }, av).error, /огт захиалгагүй.*№25/);
   // хуучин хэлбэр (дүүрсэн ширээний массив) ажилласаар байна
   assert.match(validateBooking({ tables: [7], people: 2 }, [7]).error, /дүүрсэн/);
 });

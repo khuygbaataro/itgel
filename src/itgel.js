@@ -3,7 +3,7 @@ import { config } from './config.js';
 /**
  * ITGEL чатбот API (https://www.itgelevent.mn/api/chatbot) — вэбсайтын захиалгын систем.
  *  GET  /tables?event=<id>        — ширээ бүрийн бодит төлөв (кэшгүй)
- *  POST /bookings                  — ширээ захиалж суудлыг 30 минут түгжинэ, хариунд төлбөрийн заавар
+ *  POST /bookings                  — 1–4 ширээ захиалж суудлыг 30 минут түгжинэ, хариунд төлбөрийн заавар
  *  GET  /bookings?reference=<код>  — захиалгын төлөв
  * Хариу бүрийн message / error текстийг хэрэглэгчид шууд дамжуулж болно.
  * Түлхүүр зөвхөн сервер талын env-д (ITGEL_API_KEY) — git, Messenger, браузерт бүү гарга.
@@ -73,11 +73,17 @@ export function createItgelClient({
     /**
      * Ширээ захиална. Түр алдаа (503, сүлжээ) гарвал ижил түлхүүрээр нэг удаа дахин оролдоно —
      * API давхар захиалга үүсгэхгүй, анхны захиалгыг буцаана.
-     * @param {{table: number|string, guests: number, name: string, phone: string, idempotencyKey: string}} b
-     * @returns {Promise<object>} booking (reference, amountText, heldUntilText, transferNote, message …)
+     * 13–48 хүн бол нэг бүсийн 2–4 хоосон ширээг нэг захиалгаар (`tables` массив) — нэг код, нэг гүйлгээ, нэг түгжээ.
+     * @param {{tables?: (number|string)[], table?: number|string, guests: number, name: string, phone: string, idempotencyKey: string}} b
+     * @returns {Promise<object>} booking (reference, table "07+08", tables [{label, guests}], amountText, heldUntilText, transferNote, message …)
      */
-    async book({ table, guests, name, phone, idempotencyKey }) {
-      const body = { event_id: eventId, table: String(table), guests, name, phone, idempotency_key: idempotencyKey };
+    async book({ tables, table, guests, name, phone, idempotencyKey }) {
+      const list = (tables?.length ? tables : [table]).map(String);
+      const body = {
+        event_id: eventId,
+        ...(list.length > 1 ? { tables: list } : { table: list[0] }),
+        guests, name, phone, idempotency_key: idempotencyKey,
+      };
       try {
         return (await request('/bookings', { method: 'POST', body })).booking;
       } catch (err) {

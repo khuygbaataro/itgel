@@ -9,7 +9,6 @@ process.env.AVAILABILITY_URL = 'https://site.test/events/ev-1';
 
 const { createItgelClient, ItgelError } = await import('../src/itgel.js');
 const { fromChatbotTables, getAvailability, clearAvailabilityCache } = await import('../src/availability.js');
-const { splitGuests } = await import('../src/booking.js');
 const { buildInstructions } = await import('../src/prompt.js');
 const { TOOLS } = await import('../src/ai.js');
 const { handleMessagingEvent } = await import('../src/bot.js');
@@ -36,12 +35,16 @@ function apiTables(booked = BOOKED) {
 }
 
 const money = (n) => `${n.toLocaleString('en-US')} ₮`;
-function bookingFor({ table, guests, name, phone }) {
-  const t = String(table).padStart(2, '0');
-  const amount = (Number(table) <= 20 ? 440000 : 400000) * guests;
+function bookingFor({ tables, table, guests, name, phone }) {
+  const list = (tables?.length ? tables : [table]).map(Number);
+  const labels = list.map((x) => String(x).padStart(2, '0'));
+  const t = labels.join('+');
+  const amount = (list[0] <= 20 ? 440000 : 400000) * guests;
   const reference = `ITG${t}-${String(guests).padStart(4, '0')}`;
+  // API хүнийг тэнцүү хуваана (17 → 9 + 8)
+  const split = labels.map((label, i) => ({ label, guests: Math.floor(guests / list.length) + (i < guests % list.length ? 1 : 0) }));
   return {
-    reference, status: 'pending', table: t, guests, amount, amountText: money(amount),
+    reference, status: 'pending', table: t, tables: split, guests, amount, amountText: money(amount),
     heldUntil: '2026-12-01T05:35:00Z', heldUntilText: '13:35', holdMinutes: 30,
     transferNote: `Ширээ ${t} ${name} ${phone}`,
     message: `Таны суудал түр түгжигдлээ.\nТөлөх дүн: ${money(amount)}.\n13:35 цагаас өмнө шилжүүлнэ үү.\nЗахиалгын код: ${reference}.`,
@@ -114,6 +117,12 @@ test('клиент: Bearer түлхүүр, POST /bookings-д зөвхөн бар
 
   await c.tables().catch(() => {});
   assert.equal(seen[1].url, 'https://api.test/chatbot/tables?event=ev-9');
+
+  // Олон ширээ: `tables` массив, `table` талбаргүй
+  await c.book({ tables: [7, 8], guests: 17, name: 'Бат', phone: '99112233', idempotencyKey: 'm_2:7+8:17' });
+  assert.deepEqual(JSON.parse(seen[2].init.body), { event_id: 'ev-9', tables: ['7', '8'], guests: 17, name: 'Бат', phone: '99112233', idempotency_key: 'm_2:7+8:17' });
+  await c.book({ tables: [9], guests: 4, name: 'Бат', phone: '99112233', idempotencyKey: 'm_3' });
+  assert.deepEqual(JSON.parse(seen[3].init.body), { event_id: 'ev-9', table: '9', guests: 4, name: 'Бат', phone: '99112233', idempotency_key: 'm_3' });
   assert.throws(() => createItgelClient({ apiKey: '' }), /ITGEL_API_KEY/);
 });
 
@@ -195,14 +204,6 @@ test('getAvailability: чатбот API үндсэн, унавал вэбсай�
   assert.ok(siteCalls.length > 0);
 });
 
-test('2 ширээнд хүн хуваах', () => {
-  assert.deepEqual(splitGuests([5], 8), [{ table: 5, guests: 8 }]);
-  assert.deepEqual(splitGuests([5, 6], 15), [{ table: 5, guests: 8 }, { table: 6, guests: 7 }]);
-  assert.deepEqual(splitGuests([5, 6], 24), [{ table: 5, guests: 12 }, { table: 6, guests: 12 }]);
-  assert.deepEqual(splitGuests([25, 28], 15, { 25: 3 }), [{ table: 25, guests: 3 }, { table: 28, guests: 12 }]);
-  assert.deepEqual(splitGuests([28, 26], 14, { 26: 2 }), [{ table: 28, guests: 12 }, { table: 26, guests: 2 }]);
-});
-
 test('prompt ба хэрэгсэл: нэр асууна, төлбөрийн заавар автоматаар очно', () => {
   const p = buildInstructions(new Date('2026-12-01T11:00:00+08:00'), { onlineBooking: true });
   assert.match(p, /захиалагчийн нэр, утасны дугаар — дөрвийг/);
@@ -227,7 +228,7 @@ test('захиалга вэбсайтад бүртгэгдэж, төлбөрий
 
   await handleMessagingEvent(evt, { messenger: m, reply, notify, itgel });
 
-  assert.deepEqual(itgel.books(), [{ table: 17, guests: 4, name: 'Бат-Эрдэнэ', phone: '99112233', idempotencyKey: 'm_abc:17:4' }]);
+  assert.deepEqual(itgel.books(), [{ tables: [17], guests: 4, name: 'Бат-Эрдэнэ', phone: '99112233', idempotencyKey: 'm_abc:17:4' }]);
   assert.match(reply.outputs[0], /^ЗАХИАЛГА ҮҮСЛЭЭ: ITG17-0004 \(№17, 4 хүн, 1,760,000 ₮\)/);
   assert.match(reply.outputs[0], /13:35 хүртэл түгжигдсэн/);
   // эхлээд AI-ийн текст, дараа нь ITGEL-ийн бэлэн заавар өөрчлөгдөөгүй
@@ -263,7 +264,7 @@ test('webhook дахин ирвэл (ижил mid) дахин захиалахг
 test('ширээ дүүрсэн (TAKEN) бол API-ийн текстийг AI-д өгч, өөр ширээгээр дахин захиалж болно', async () => {
   const itgel = fakeItgel({
     book: (b) => {
-      if (b.table === 12) throw new ItgelError('№12 ширээ дүүрсэн байна. Өөр ширээ сонгоно уу.', 'TAKEN', 409);
+      if (b.tables[0] === 12) throw new ItgelError('№12 ширээ дүүрсэн байна. Өөр ширээ сонгоно уу.', 'TAKEN', 409);
       return bookingFor(b);
     },
   });
@@ -310,36 +311,43 @@ test('нэргүй бол захиалахгүй; дүүрсэн ширээг AP
   assert.equal(reply.availability.site.via, 'chatbot-api');
 });
 
-test('15 хүн 2 ширээ: 2 захиалга, 2 заавар', async () => {
+test('17 хүн 2 ширээ: нэг захиалга, нэг код, нэг заавар', async () => {
   const itgel = fakeItgel();
   const m = fakeMessenger();
   const notify = fakeNotify();
-  const reply = scriptedReply([['submit_booking_request', { tables: [35, 36], people: 15, name: 'Ганаа', phone: '99112266' }]]);
+  const reply = scriptedReply([['submit_booking_request', { tables: [36, 35], people: 17, name: 'Ганаа', phone: '99112266' }]]);
   await handleMessagingEvent(userMsg('on-6', 'Тийм', 'm_two'), { messenger: m, reply, notify, itgel });
 
-  assert.deepEqual(itgel.books().map((b) => [b.table, b.guests, b.idempotencyKey]), [[35, 8, 'm_two:35:8'], [36, 7, 'm_two:36:7']]);
-  assert.equal(m.texts().length, 3);
-  assert.match(m.texts()[1], /ITG35-0008/);
-  assert.match(m.texts()[2], /ITG36-0007/);
-  assert.match(notify.sent[0], /ITG35-0008[\s\S]*ITG36-0007/);
+  assert.deepEqual(itgel.books(), [{ tables: [35, 36], guests: 17, name: 'Ганаа', phone: '99112266', idempotencyKey: 'm_two:35+36:17' }]);
+  assert.match(reply.outputs[0], /^ЗАХИАЛГА ҮҮСЛЭЭ: ITG35\+36-0017 \(№35, №36, 17 хүн, 6,800,000 ₮ — №35 — 9 хүн, №36 — 8 хүн\)/);
+  assert.equal(m.texts().length, 2);
+  assert.match(m.texts()[1], /ITG35\+36-0017/);
+  assert.match(notify.sent[0], /ITG35\+36-0017<\/b> · №35, №36 · 17 хүн · 6,800,000 ₮/);
+  assert.match(notify.sent[0], /Хуваарилалт: №35 — 9 хүн, №36 — 8 хүн/);
+  const [saved] = await store.getRecentBookings(1);
+  assert.deepEqual(saved.references, ['ITG35+36-0017']);
+  assert.deepEqual(saved.tables, [35, 36]);
+  assert.equal(saved.total, 6800000);
 });
 
-test('2 дахь ширээ дүүрсэн бол хагас захиалгыг AI-д тайлбарлана', async () => {
+test('40 хүн 4 ширээ; хэсэгчлэн сул ширээ олон ширээтэй захиалгад орохгүй; API-ийн TABLES алдаа', async () => {
   const itgel = fakeItgel({
     book: (b) => {
-      if (b.table === 38) throw new ItgelError('№38 ширээ дүүрсэн байна.', 'TAKEN', 409);
+      if (b.tables.includes(40)) throw new ItgelError('30 хүнд нэг бүсийн 3 хоосон ширээ хэрэгтэй.', 'TABLES', 400);
       return bookingFor(b);
     },
   });
-  const m = fakeMessenger();
-  const notify = fakeNotify();
-  const reply = scriptedReply([['submit_booking_request', { tables: [37, 38], people: 14, name: 'Ганаа', phone: '99112277' }]]);
-  await handleMessagingEvent(userMsg('on-7', 'Тийм'), { messenger: m, reply, notify, itgel });
+  const reply = scriptedReply([
+    ['submit_booking_request', { tables: [25, 28], people: 15, name: 'Ганаа', phone: '99112277' }],
+    ['submit_booking_request', { tables: [38, 39, 40], people: 30, name: 'Ганаа', phone: '99112277' }],
+    ['submit_booking_request', { tables: [1, 2, 3, 4], people: 40, name: 'Ганаа', phone: '99112277' }],
+  ]);
+  await handleMessagingEvent(userMsg('on-7', 'Тийм', 'm_four'), { messenger: fakeMessenger(), reply, notify: fakeNotify(), itgel });
 
-  assert.match(reply.outputs[0], /^ХАГАС ЗАХИАЛГА: ITG37-0007/);
-  assert.match(reply.outputs[0], /үлдсэн 7 хүнд өөр ширээ/);
-  assert.equal(m.texts().length, 2);
-  assert.match(notify.sent[0], /⚠️ №38 захиалагдсангүй/);
+  assert.match(reply.outputs[0], /^АЛДАА: Олон ширээ авахад бүх ширээ огт захиалгагүй.*№25/);
+  assert.match(reply.outputs[1], /^АЛДАА: 30 хүнд нэг бүсийн 3 хоосон ширээ хэрэгтэй\. Ширээний тоо эсвэл бүс/);
+  assert.match(reply.outputs[2], /^ЗАХИАЛГА ҮҮСЛЭЭ: ITG01\+02\+03\+04-0040 .*№01 — 10 хүн, №02 — 10 хүн, №03 — 10 хүн, №04 — 10 хүн/);
+  assert.deepEqual(itgel.books().map((b) => b.tables), [[38, 39, 40], [1, 2, 3, 4]]);
 });
 
 test('захиалгын төлөв шалгах', async () => {
@@ -348,9 +356,11 @@ test('захиалгын төлөв шалгах', async () => {
     ['check_booking_status', { reference: 'itg17-0004' }],
     ['check_booking_status', { reference: 'ITG99-9999' }],
     ['check_booking_status', { reference: 'юу' }],
+    ['check_booking_status', { reference: 'itg35+36-0017' }],
   ]);
   await handleMessagingEvent(userMsg('on-8', 'захиалга маань?'), { messenger: fakeMessenger(), reply, notify: fakeNotify(), itgel });
   assert.equal(reply.outputs[0], 'ITG17-0004: Төлбөр хүлээгдэж байна — ширээ №17, 4 хүн, 1,760,000 ₮, төлөх хугацаа 13:35 хүртэл.');
   assert.match(reply.outputs[1], /^АЛДАА: Ийм кодтой захиалга олдсонгүй/);
   assert.match(reply.outputs[2], /^АЛДАА: Захиалгын код буруу/);
+  assert.equal(itgel.calls.at(-1)[1], 'ITG35+36-0017'); // "+" тэмдэгтэй код API руу очно
 });

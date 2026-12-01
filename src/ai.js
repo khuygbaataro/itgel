@@ -11,7 +11,7 @@ function getClient() {
 const tablesSchema = {
   type: 'array',
   items: { type: 'integer' },
-  description: 'Ширээний дугаар(ууд), 1–40. 12 хүртэл хүнд 1 ширээ, 13–24 хүнд 2 ширээ.',
+  description: 'Ширээний дугаар(ууд), 1–40. 12 хүртэл хүнд 1 ширээ; 13–24 хүнд 2, 25–36 хүнд 3, 37–48 хүнд 4 ширээ (нэг бүсийн, огт захиалгагүй).',
 };
 
 export const TOOLS = [

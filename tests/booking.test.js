@@ -34,13 +34,19 @@ test('зөв захиалга: үнэ бодох', () => {
   assert.deepEqual(two.tables, [29, 30]);
   assert.equal(two.total, 8000000);
   assert.equal(validateBooking({ tables: [1, 2], people: 24 }).total, 10560000);
+  // 25–36 хүн → 3 ширээ, 37–48 → 4 ширээ (нэг бүсэд)
+  assert.equal(validateBooking({ tables: [33, 34, 35], people: 30 }).total, 12000000);
+  assert.deepEqual(validateBooking({ tables: [32, 31, 30, 29], people: 48 }).tables, [29, 30, 31, 32]);
 });
 
 test('буруу захиалгууд', () => {
   const bad = (req, full = []) => validateBooking(req, full);
   assert.match(bad({ tables: [12], people: 1 }).error, /2 хүнээс/);
-  assert.match(bad({ tables: [1, 2], people: 25 }).error, /24 хүртэл/);
-  assert.match(bad({ tables: [12], people: 13 }).error, /2 ширээ хэрэгтэй/);
+  assert.match(bad({ tables: [1, 2, 3, 4], people: 49 }).error, /48 хүртэл/);
+  assert.match(bad({ tables: [12], people: 13 }).error, /яг 2 ширээ хэрэгтэй.*Дахиад 1 ширээ сонгох/);
+  assert.match(bad({ tables: [1, 2], people: 25 }).error, /яг 3 ширээ/);
+  assert.match(bad({ tables: [1, 2, 3], people: 20 }).error, /яг 2 ширээ.*1 ширээг хасах/);
+  assert.match(bad({ tables: [18, 19, 21], people: 30 }).error, /3 ширээ нэг бүсэд/);
   assert.match(bad({ tables: [12, 13], people: 8 }).error, /1 ширээ/);
   assert.match(bad({ tables: [12, 12], people: 14 }).error, /давхар/);
   assert.match(bad({ tables: [41], people: 4 }).error, /байхгүй/);

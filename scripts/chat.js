@@ -29,8 +29,8 @@ if (itgel && process.env.ITGEL_LIVE_BOOKING !== '1') {
   const real = itgel;
   itgel = {
     ...real,
-    async book({ table, guests, name, phone }) {
-      const t = String(table).padStart(2, '0');
+    async book({ tables, table, guests, name, phone }) {
+      const t = (tables?.length ? tables : [table]).map((x) => String(x).padStart(2, '0')).join('+');
       console.log(`   🧪 (туршилт: вэбсайтад захиалга илгээгээгүй — №${t}, ${guests} хүн, ${name}, ${phone})`);
       return {
         reference: `TEST${t}-0000`, status: 'pending', table: t, guests, amount: 0, amountText: '— ₮ (туршилт)',
