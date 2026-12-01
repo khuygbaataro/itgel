@@ -3,6 +3,8 @@ const env = process.env;
 /** Тоон тохиргоо: буруу эсвэл хоосон бол анхны утгыг авна */
 const positive = (v, d) => (Number(v) > 0 ? Number(v) : d);
 
+const EVENT_PAGE_URL = 'https://www.itgelevent.mn/events/690fdd48-b2e6-42cc-8ea7-877a2b0c7d78';
+
 export const config = {
   openaiApiKey: env.OPENAI_API_KEY,
   openaiModel: env.OPENAI_MODEL || 'gpt-6.1-terra',
@@ -32,10 +34,18 @@ export const config = {
   historyTtlDays: 7,
   /** Нэг хэрэглэгч 24 цагт хэдэн захиалгын хүсэлт илгээж болох вэ (spam-аас хамгаална) */
   maxBookingsPerDay: 5,
+
+  /**
+   * Вэбсайтын эвентийн хуудас: ширээний бүтцийг эндээс, захиалгыг <origin>/api/table-bookings?event=<id>-аас уншина.
+   * AVAILABILITY_URL=off бол зөвхөн /full жагсаалтаар ажиллана.
+   */
+  availabilityUrl: env.AVAILABILITY_URL === 'off' ? '' : (env.AVAILABILITY_URL || EVENT_PAGE_URL),
+  /** Сайтын захиалгын API-ийн хариуг хэдэн секунд санах вэ */
+  availabilityCacheSec: positive(env.AVAILABILITY_CACHE_SEC, 30),
 };
 
 export const EVENT = {
-  bookingUrl: 'https://www.itgelevent.mn/events/690fdd48-b2e6-42cc-8ea7-877a2b0c7d78#booking',
+  bookingUrl: `${EVENT_PAGE_URL}#booking`,
   mapUrl: 'https://maps.app.goo.gl/89zaoHkV8UF4zUyX7',
   phones: ['8511-1381', '9941-1272'],
   /** Чатаар захиалга авахаа зогсоох цаг: 2026.12.25 18:00 (Улаанбаатар) = 10:00 UTC */

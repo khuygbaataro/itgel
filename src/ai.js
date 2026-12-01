@@ -81,11 +81,11 @@ const MAX_TOOL_ROUNDS = 5;
 /**
  * Хэрэглэгчийн мессежэнд хариулт гаргана.
  * @param {{role:'user'|'assistant', content:string}[]} history өмнөх яриа (сүүлийн мессеж орсон)
- * @param {{executeTool: (name:string, args:object) => Promise<string>, fullTables?: number[], openai?: any, now?: Date}} opts
+ * @param {{executeTool: (name:string, args:object) => Promise<string>, availability?: import('./availability.js').Availability, fullTables?: number[], openai?: any, now?: Date}} opts
  * @returns {Promise<{text:string}>}
  */
-export async function generateReply(history, { executeTool, fullTables = [], openai = getClient(), now = new Date() }) {
-  const instructions = buildInstructions(now, { fullTables });
+export async function generateReply(history, { executeTool, availability, fullTables = [], openai = getClient(), now = new Date() }) {
+  const instructions = buildInstructions(now, { availability, fullTables });
   const texts = [];
 
   let response = await openai.responses.create({

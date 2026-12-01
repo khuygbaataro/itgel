@@ -6,6 +6,7 @@ process.env.TELEGRAM_CHAT_ID = '-100500';
 process.env.TELEGRAM_WEBHOOK_SECRET = 'sekret_123';
 delete process.env.UPSTASH_REDIS_REST_URL;
 delete process.env.KV_REST_API_URL;
+process.env.AVAILABILITY_URL = 'off'; // тестэд вэбсайт руу хандахгүй
 
 // Telegram API-г дуурайна
 const sentToTelegram = [];

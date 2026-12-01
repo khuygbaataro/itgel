@@ -1,12 +1,13 @@
-import { config, EVENT, TABLES } from './config.js';
+import { config, EVENT } from './config.js';
 import { generateReply } from './ai.js';
 import { BOT_METADATA } from './messenger.js';
 import { sendTelegram } from './telegram.js';
+import { getAvailability } from './availability.js';
 import {
   escapeHtml, formatBookingNotification, formatMoney, newBookingId, normalizePhone, pad, validateBooking,
 } from './booking.js';
 import {
-  acquireUserLock, allowBookingAttempt, appendHistory, claimBookingFingerprint, deleteUserData, getFullTables,
+  acquireUserLock, allowBookingAttempt, appendHistory, claimBookingFingerprint, deleteUserData,
   getTableRequestStats, getUserBookingIds, isPaused, markAgentActive, markProcessed, pauseBot, releaseBookingFingerprint, resumeBot,
   saveBooking, updateBooking,
 } from './store.js';
@@ -100,7 +101,7 @@ async function handleAgentEcho(evt, { messenger }) {
   }
 }
 
-async function handleUserEvent(psid, evt, { messenger, reply = generateReply, notify = sendTelegram }) {
+async function handleUserEvent(psid, evt, { messenger, reply = generateReply, notify = sendTelegram, availability: loadAvailability = getAvailability }) {
   const message = evt.message;
 
   // 2) Postback (Эхлэх товч, цэс)
@@ -139,24 +140,24 @@ async function handleUserEvent(psid, evt, { messenger, reply = generateReply, no
   await messenger.senderAction(psid, 'mark_seen');
   await messenger.senderAction(psid, 'typing_on');
 
-  const history = await appendHistory(psid, [{ role: 'user', content: text.slice(0, 2000) }]);
-  const fullTables = await getFullTables().catch((err) => {
-    console.error('[store] дүүрсэн ширээ уншиж чадсангүй:', err);
-    return [...TABLES.defaultFullTables];
-  });
+  // Вэбсайтаас ширээний одоогийн төлөв (сайт уншигдахгүй бол Telegram-ын /full жагсаалт). Хэзээ ч алдаа шидэхгүй.
+  const [history, availability] = await Promise.all([
+    appendHistory(psid, [{ role: 'user', content: text.slice(0, 2000) }]),
+    loadAvailability(),
+  ]);
 
   // AI-ийн дуудсан хэрэгслүүд: захиалгын хэрэгслийг шууд гүйцэтгэнэ, илгээх зүйлсийг хариултын дараа илгээнэ
   const after = { photos: new Set(), link: false, handoff: null, bookingId: null };
   const executeTool = async (name, args) => {
     switch (name) {
       case 'check_booking': {
-        const v = validateBooking(args, fullTables);
+        const v = validateBooking(args, availability);
         return v.ok
           ? `OK: ${v.tables.map(pad).join(', ')}, ${v.zone} бүс, ${v.people} хүн × ${formatMoney(v.price)} = нийт ${formatMoney(v.total)}`
           : `АЛДАА: ${v.error}`;
       }
       case 'submit_booking_request': {
-        const out = await submitBooking(psid, args, { fullTables, notify, messenger });
+        const out = await submitBooking(psid, args, { availability, notify, messenger });
         const id = out.match(/^БҮРТГЭГДЛЭЭ #(GU-\w+)/)?.[1];
         if (id) after.bookingId = id;
         return out;
@@ -177,7 +178,7 @@ async function handleUserEvent(psid, evt, { messenger, reply = generateReply, no
 
   let result;
   try {
-    result = await reply(history, { executeTool, fullTables });
+    result = await reply(history, { executeTool, availability });
   } catch (err) {
     console.error('[ai] алдаа:', err);
     result = { text: '' };
@@ -214,11 +215,11 @@ async function handleUserEvent(psid, evt, { messenger, reply = generateReply, no
 }
 
 /** Захиалгын хүсэлтийг шалгаж, хадгалж, Telegram руу мэдэгдэнэ. AI-д буцах текст. */
-async function submitBooking(psid, args, { fullTables, notify, messenger, now = Date.now() }) {
+async function submitBooking(psid, args, { availability, notify, messenger, now = Date.now() }) {
   if (now >= EVENT.bookingClosesAt) {
     return `АЛДАА: Чатаар захиалга авах хугацаа дууссан. ${EVENT.phones.join(', ')} руу залгахыг зөвлө.`;
   }
-  const v = validateBooking(args, fullTables);
+  const v = validateBooking(args, availability);
   if (!v.ok) return `АЛДАА: ${v.error}`;
   const phone = normalizePhone(args.phone);
   if (!phone) return 'АЛДАА: Утасны дугаар буруу байна. 8 оронтой дугаар (жишээ нь 99112233) асуу.';

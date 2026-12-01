@@ -3,11 +3,13 @@ import { config } from '../src/config.js';
 import { sendTelegram } from '../src/telegram.js';
 import { formatMoney, pad, escapeHtml } from '../src/booking.js';
 import { getFullTables, getRecentBookings, setFullTables } from '../src/store.js';
+import { describeAvailability, getAvailability } from '../src/availability.js';
 
 const HELP = `<b>Ганган Өвөл бот — командууд</b>
-/full 7 8 9 — ширээг дүүрсэн болгох (бот санал болгохгүй)
-/free 7 — ширээг дахин нээх
-/tables — дүүрсэн ширээний жагсаалт
+Бот ширээний төлөвийг вэбсайтаас автоматаар уншдаг.
+/full 7 8 9 — сайтад сул байсан ч ботод дүүрсэн гэж тооцуулах
+/free 7 — /full-ээр нэмснийг хасах
+/tables — одоогийн төлөв (сайт + /full)
 /bookings — сүүлийн 10 захиалгын хүсэлт`;
 
 /** Telegram бүлгээс ирэх админ командууд */
@@ -53,8 +55,14 @@ export async function handleUpdate(update) {
       const list = await setFullTables((await getFullTables()).filter((t) => !nums.includes(t)));
       return `✅ ${nums.map(pad).join(', ')} нээгдлээ. Дүүрсэн ширээ: ${formatTables(list)}`;
     }
-    case '/tables':
-      return `Дүүрсэн ширээ: ${formatTables(await getFullTables())}`;
+    case '/tables': {
+      const [av, manual] = await Promise.all([getAvailability(), getFullTables()]);
+      const head = av.source === 'live'
+        ? '<b>Ширээний төлөв</b> (вэбсайтаас)'
+        : '<b>Ширээний төлөв</b> ⚠️ вэбсайтаас уншиж чадсангүй, зөвхөн /full жагсаалт';
+      const warn = av.site?.warnings.length ? `\n⚠️ Сайт ба бот зөрж байна: ${escapeHtml(av.site.warnings.join('; '))}` : '';
+      return `${head}\n${escapeHtml(describeAvailability(av))}\n/full жагсаалт: ${formatTables(manual)}${warn}`;
+    }
     case '/bookings': {
       const list = await getRecentBookings(10);
       if (!list.length) return 'Одоогоор чатаар ирсэн захиалгын хүсэлт алга.';

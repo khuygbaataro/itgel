@@ -30,10 +30,13 @@ export function normalizePhone(input) {
  * Ширээ, хүний тооны дүрмийг шалгаад үнийг бодно.
  * Дүрэм: нэг ширээнд 2–12 хүн; 13–24 хүн бол яг 2 ширээ (нэг бүсэд).
  * @param {{tables: number[], people: number}} req
- * @param {number[]} fullTables дүүрсэн ширээнүүд
+ * @param {number[] | {full: number[], seatsLeft?: Record<number, number>}} availability
+ *   дүүрсэн ширээнүүд, эсвэл getAvailability()-ийн үр дүн (хэсэгчлэн сул ширээний үлдсэн суудалтай)
  */
-export function validateBooking({ tables, people }, fullTables = []) {
+export function validateBooking({ tables, people }, availability = []) {
   const err = (error) => ({ ok: false, error });
+  const fullTables = Array.isArray(availability) ? availability : availability.full || [];
+  const seatsLeft = Array.isArray(availability) ? {} : availability.seatsLeft || {};
 
   if (!Number.isInteger(people)) return err('Хүний тоо тодорхойгүй байна.');
   if (people < TABLES.minPeople) return err(`Захиалга ${TABLES.minPeople} хүнээс эхэлнэ. 1 хүний суудлын талаар менежер ${EVENT.phones[0]} дугаараар зөвлөнө.`);
@@ -56,6 +59,14 @@ export function validateBooking({ tables, people }, fullTables = []) {
 
   const full = uniq.filter((t) => fullTables.includes(t));
   if (full.length) return err(`${full.map(pad).join(', ')} ширээ дүүрсэн байна. Өөр ширээ сонгоно уу.`);
+
+  // Хэсэгчлэн захиалагдсан ширээнд үлдсэн суудлаас олон хүн суулгахгүй
+  const capacity = uniq.reduce((sum, t) => sum + (seatsLeft[t] ?? TABLES.maxPerTable), 0);
+  if (people > capacity) {
+    const partial = uniq.filter((t) => seatsLeft[t] != null);
+    const left = partial.map((t) => `${pad(t)}-д ${seatsLeft[t]}`).join(', ');
+    return err(`${left} сул суудал л үлдсэн тул ${people} хүн багтахгүй. Хүний тоогоо цөөлөх эсвэл өөр ширээ сонгоно уу.`);
+  }
 
   const zones = [...new Set(uniq.map(zoneOf))];
   if (zones.length > 1) return err('2 ширээ нэг бүсэд (хоёулаа A эсвэл хоёулаа B) байх ёстой.');

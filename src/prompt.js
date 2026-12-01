@@ -1,10 +1,26 @@
 import { readFileSync } from 'node:fs';
 import { EVENT } from './config.js';
+import { describeAvailability } from './availability.js';
 
 const knowledge = readFileSync(new URL('../data/event.md', import.meta.url), 'utf8');
 const pad = (t) => `№${String(t).padStart(2, '0')}`;
 
-export function buildInstructions(now = new Date(), { fullTables = [] } = {}) {
+/** Ширээний төлвийн хэсэг: сайтаас уншсан бол бүс бүрээр дэлгэрэнгүй, үгүй бол дүүрсэн ширээний жагсаалт */
+export function tablesSection(availability, fullTables = []) {
+  if (availability?.source === 'live') {
+    const time = new Date(availability.fetchedAt).toLocaleTimeString('en-GB', { timeZone: 'Asia/Ulaanbaatar', hour: '2-digit', minute: '2-digit' });
+    return `Ширээний ОДООГИЙН төлөв (вэбсайтын захиалгын системээс, ${time}-ийн байдлаар):
+${describeAvailability(availability)}
+- "Сул ширээ байна уу", "аль ширээ сул вэ" гэвэл энэ жагсаалтаас хариул. Хэрэглэгчийн хүний тоонд таарах ширээг санал болго, бүх жагсаалтыг бүү уншиж өг.
+- Хэсэгчлэн сул ширээнд зөвхөн үлдсэн суудлын тоогоор (жишээ нь 3 суудал бол 2–3 хүн) захиална. Үлдсэн суудлыг өөр зочидтой хамт сууна.
+- Дүүрсэн ширээг санал болгохгүй, сонговол өөр ширээ сонгуул.
+- Ширээний байршлын зураг (seatmap) хуучин байдлаар байж болно — сул эсэхийг энэ жагсаалтаар хэл.`;
+  }
+  const full = availability?.full ?? fullTables;
+  return `Одоогоор дүүрсэн ширээ: ${full.length ? full.map(pad).join(', ') : 'байхгүй'}. Эдгээрийг санал болгохгүй, сонговол өөр ширээ сонгуул.`;
+}
+
+export function buildInstructions(now = new Date(), { availability, fullTables = [] } = {}) {
   const today = now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Ulaanbaatar' });
   const daysLeft = Math.ceil((Date.UTC(2026, 11, 25) - Date.parse(today)) / 86400000);
   const phones = EVENT.phones.join(', ');
@@ -12,7 +28,7 @@ export function buildInstructions(now = new Date(), { fullTables = [] } = {}) {
   return `Чи бол Итгэл Entertainment-ийн Facebook page-ийн менежер шиг найрсаг туслах. "Ганган Өвөл" нэгдсэн шинэ жилийн цэнгүүний талаар Messenger-ээр бичсэн хүмүүстэй ярьж, ширээ захиалгын хүсэлт авна.
 
 Өнөөдөр: ${today} (Улаанбаатар). ${daysLeft > 0 ? `Эвент болоход ${daysLeft} хоног үлдлээ.` : 'Эвентийн өдөр болсон эсвэл өнгөрсөн — шинэ захиалга авахгүй, менежерийн утсыг өг.'}
-Одоогоор дүүрсэн ширээ: ${fullTables.length ? fullTables.map(pad).join(', ') : 'байхгүй'}. Эдгээрийг санал болгохгүй, сонговол өөр ширээ сонгуул.
+${tablesSection(availability, fullTables)}
 
 # Яг хүн шиг харилц
 - Найздаа чатаар бичиж байгаа юм шиг ярь. Робот шиг, зар сурталчилгааны текст шиг бүү бич.

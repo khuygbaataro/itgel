@@ -6,6 +6,7 @@ process.env.FB_VERIFY_TOKEN = 'verify-me';
 process.env.FB_APP_ID = '111';
 delete process.env.UPSTASH_REDIS_REST_URL;
 delete process.env.KV_REST_API_URL;
+process.env.AVAILABILITY_URL = 'off'; // тестэд вэбсайт руу хандахгүй
 
 const { verifySignature } = await import('../src/signature.js');
 const { splitText } = await import('../src/messenger.js');
@@ -34,9 +35,9 @@ function fakeNotify(ok = true) {
 }
 /** AI-г дуурайна: өгсөн хэрэгслүүдийг дуудаад, үр дүнг нь буцаана */
 function scriptedReply(calls, text = 'ok') {
-  const r = async (history, { executeTool, fullTables }) => {
+  const r = async (history, { executeTool, availability }) => {
     r.history = history;
-    r.fullTables = fullTables;
+    r.availability = availability;
     r.outputs = [];
     for (const [name, args] of calls) r.outputs.push(await executeTool(name, args));
     return { text: typeof text === 'function' ? text(r.outputs) : text };
@@ -131,7 +132,23 @@ test('Эхлэх товч → нэг богино мэндчилгээ, дара
   const reply = scriptedReply([]);
   await handleMessagingEvent(userMsg('u-start', 'тийм'), { messenger: m, reply });
   assert.match(reply.history.at(-2).content, /оролцох уу/);
-  assert.deepEqual(reply.fullTables, [7, 8, 9, 16, 22, 23, 24]);
+  assert.equal(reply.availability.source, 'manual'); // сайт унтраалттай → /full жагсаалт
+  assert.deepEqual(reply.availability.full, [7, 8, 9, 16, 22, 23, 24]);
+});
+
+test('вэбсайтын ширээний төлвөөр захиалга шалгана (хэсэгчлэн сул ширээ)', async () => {
+  const m = fakeMessenger();
+  const availability = async () => ({ source: 'live', fetchedAt: Date.now(), full: [7, 3], seatsLeft: { 17: 5 } });
+  const reply = scriptedReply([
+    ['check_booking', { tables: [3], people: 4 }],
+    ['check_booking', { tables: [17], people: 6 }],
+    ['check_booking', { tables: [17], people: 5 }],
+  ]);
+  await handleMessagingEvent(userMsg('u-live', 'сул ширээ байна уу'), { messenger: m, reply, notify: fakeNotify(), availability });
+  assert.equal(reply.availability.source, 'live');
+  assert.match(reply.outputs[0], /АЛДАА: №03 ширээ дүүрсэн/);
+  assert.match(reply.outputs[1], /АЛДАА: №17-д 5 сул суудал л үлдсэн/);
+  assert.match(reply.outputs[2], /^OK: №17, A бүс, 5 хүн/);
 });
 
 test('ширээний зураг: текстийн дараа зураг', async () => {
