@@ -15,7 +15,7 @@ const PSID = `local-${Date.now()}`;
 const messenger = {
   async senderAction() {},
   async sendText(_, text) { console.log(`\n🤖 ${text}`); },
-  async sendPhotos(_, set) { console.log(`   🖼  (зураг илгээв: ${set})`); },
+  async sendPhotos(_, set, { liveUrl } = {}) { console.log(`   🖼  (зураг илгээв: ${set}${liveUrl ? ` — ${liveUrl}` : ''})`); },
   async getUserName() { return 'Локал Тест'; },
 };
 const notify = process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID

@@ -48,9 +48,18 @@ export function createMessenger() {
       for (const part of splitText(text)) await send(psid, { text: part });
     },
 
-    async sendPhotos(psid, set) {
+    /** @param {{liveUrl?: string|null}} [opts] liveUrl — одоогийн төлвөөр зурсан зураг (/api/seatmap); болохгүй бол статик файл */
+    async sendPhotos(psid, set, { liveUrl } = {}) {
       const files = PHOTO_SETS[set] || [];
       if (!config.publicBaseUrl) { console.warn('PUBLIC_BASE_URL тохируулаагүй тул зураг илгээхгүй'); return; }
+      if (liveUrl) {
+        try {
+          await send(psid, { attachment: { type: 'image', payload: { url: liveUrl } } });
+          return;
+        } catch (err) {
+          console.error(`[messenger] ${set} зургийг одоогийн төлвөөр илгээж чадсангүй, хуучин зургийг илгээнэ:`, err.message);
+        }
+      }
       for (const f of files) {
         // ?v= — зургийг шинэчлэхэд Facebook хуучин хувилбарыг cache-ээс явуулахгүй
         await send(psid, {

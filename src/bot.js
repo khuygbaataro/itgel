@@ -4,6 +4,7 @@ import { BOT_METADATA } from './messenger.js';
 import { sendTelegram } from './telegram.js';
 import { clearAvailabilityCache, getAvailability } from './availability.js';
 import { getItgelClient, ItgelError } from './itgel.js';
+import { seatmapUrl } from './seatmap.js';
 import {
   escapeHtml, formatBookingNotification, formatMoney, formatOnlineBookingNotification, newBookingId, normalizePhone, pad,
   splitGuests, validateBooking,
@@ -228,7 +229,10 @@ async function handleUserEvent(psid, evt, {
     await messenger.sendText(psid, text);
     await appendHistory(psid, [{ role: 'assistant', content: text }]);
   }
-  for (const set of after.photos) await messenger.sendPhotos(psid, set);
+  // Ширээний зургийг одоогийн төлвөөр зурна (дүүрсэн ширээ саарал); болохгүй бол статик зураг
+  for (const set of after.photos) {
+    await messenger.sendPhotos(psid, set, set === 'seatmap' ? { liveUrl: seatmapUrl(availability) } : {});
+  }
   if (after.link) {
     await messenger.sendText(psid, EVENT.bookingUrl);
     await appendHistory(psid, [{ role: 'assistant', content: EVENT.bookingUrl }]);
