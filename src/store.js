@@ -163,6 +163,11 @@ export async function getFullTables(s = getStore()) {
   const v = await s.get(FULL_KEY);
   return Array.isArray(v) ? v : [...TABLES.defaultFullTables];
 }
+/** Зөвхөн админы /full-ээр тавьсан жагсаалт (анхны утгагүй) — сайтаас уншиж чадсан үед түүнтэй нэгтгэнэ */
+export async function getManualFullTables(s = getStore()) {
+  const v = await s.get(FULL_KEY);
+  return Array.isArray(v) ? v : [];
+}
 export async function setFullTables(list, s = getStore()) {
   const clean = [...new Set(list)].filter((t) => Number.isInteger(t) && t >= 1 && t <= TABLES.count).sort((a, b) => a - b);
   await s.set(FULL_KEY, clean);

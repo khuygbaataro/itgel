@@ -4,6 +4,7 @@ import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
 import { handleMessagingEvent, PAYLOADS } from '../src/bot.js';
 import { sendTelegram } from '../src/telegram.js';
+import { getItgelClient } from '../src/itgel.js';
 
 if (!process.env.OPENAI_API_KEY) {
   console.error('OPENAI_API_KEY тохируулаагүй байна (.env файлд бичнэ үү).');
@@ -21,10 +22,32 @@ const notify = process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID
   ? sendTelegram
   : async (text) => { console.log(`\n📨 [Telegram мэдэгдэл]\n${text.replace(/<\/?b>/g, '')}\n`); return true; };
 
+// ITGEL_API_KEY байвал ширээний төлвийг жинхэнэ API-аас уншина, гэхдээ захиалгыг ДУУРАЙНА —
+// локал туршилт вэбсайтад жинхэнэ захиалга (30 мин түгжээ) үүсгэхгүй. Жинхэнээр захиалах бол ITGEL_LIVE_BOOKING=1.
+let itgel = getItgelClient();
+if (itgel && process.env.ITGEL_LIVE_BOOKING !== '1') {
+  const real = itgel;
+  itgel = {
+    ...real,
+    async book({ table, guests, name, phone }) {
+      const t = String(table).padStart(2, '0');
+      console.log(`   🧪 (туршилт: вэбсайтад захиалга илгээгээгүй — №${t}, ${guests} хүн, ${name}, ${phone})`);
+      return {
+        reference: `TEST${t}-0000`, status: 'pending', table: t, guests, amount: 0, amountText: '— ₮ (туршилт)',
+        heldUntilText: '--:--', transferNote: `Ширээ ${t} ${name} ${phone}`,
+        message: `[ТУРШИЛТ] Энд ITGEL-ийн төлбөрийн заавар (дүн, данс, гүйлгээний утга, хугацаа) очно.\nЗахиалгын код: TEST${t}-0000.`,
+      };
+    },
+  };
+}
+console.log(itgel
+  ? `ITGEL API: ширээний төлөв жинхэнэ, захиалга ${process.env.ITGEL_LIVE_BOOKING === '1' ? '⚠️ ЖИНХЭНЭ (вэбсайтад бүртгэгдэнэ)' : 'дуурайлт'}`
+  : 'ITGEL API тохируулаагүй: захиалга менежерт (Telegram) очно');
+
 let n = 0;
 const send = (extra) => handleMessagingEvent(
   { sender: { id: PSID }, recipient: { id: 'page' }, timestamp: Date.now() + n, ...extra },
-  { messenger, notify },
+  { messenger, notify, itgel },
 );
 
 console.log('Ганган Өвөл чатбот — локал туршилт. Гарах: /exit, ботыг сэргээх: /resume, ажилтнаар бичих: /admin <текст>\n');
@@ -40,7 +63,7 @@ while (true) {
     console.log(`   👩‍💼 (ажилтан): ${line.slice(7)}`);
     await handleMessagingEvent(
       { sender: { id: 'page' }, recipient: { id: PSID }, timestamp: Date.now(), message: { is_echo: true, mid: `local-admin-${++n}`, app_id: 263902037430900, text: line.slice(7) } },
-      { messenger, notify },
+      { messenger, notify, itgel },
     );
     continue;
   }

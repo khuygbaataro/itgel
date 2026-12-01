@@ -98,6 +98,7 @@ export function formatBookingNotification(b, { tableHistory = [], userPrevious =
     `Нийт: <b>${formatMoney(b.total)}</b> (${formatMoney(b.price)} × ${b.people})`,
     `Утас: <b>${escapeHtml(b.phone)}</b>`,
   ];
+  if (b.name) lines.push(`Нэр: ${escapeHtml(b.name)}`);
   if (b.customerName) lines.push(`Facebook: ${escapeHtml(b.customerName)}`);
   lines.push(`Цаг: ${new Date(b.createdAt).toLocaleString('sv-SE', { timeZone: 'Asia/Ulaanbaatar' })}`);
 
@@ -110,5 +111,34 @@ export function formatBookingNotification(b, { tableHistory = [], userPrevious =
     lines.push('', `ℹ️ Энэ хэрэглэгчийн өмнөх хүсэлт: ${userPrevious.map((id) => '#' + escapeHtml(id)).join(', ')}`);
   }
   lines.push('', '👉 Залгаж баталгаажуулаад дансны мэдээллээ өгнө үү. Ширээ дүүрвэл: /full ' + b.tables.join(' '));
+  return lines.join('\n');
+}
+
+/**
+ * Хүмүүсийг ширээнүүдэд хуваана (вэбсайтын API нэг захиалгад нэг ширээ авдаг).
+ * 2 ширээ бол аль болох тэнцүү, хэсэгчлэн сул ширээний үлдсэн суудлаас хэтрүүлэхгүй.
+ * validateBooking-оор шалгасан өгөгдөл авна.
+ * @returns {{table: number, guests: number}[]}
+ */
+export function splitGuests(tables, people, seatsLeft = {}) {
+  if (tables.length === 1) return [{ table: tables[0], guests: people }];
+  const [t1, t2] = tables;
+  const cap1 = seatsLeft?.[t1] ?? TABLES.maxPerTable;
+  const cap2 = seatsLeft?.[t2] ?? TABLES.maxPerTable;
+  const a = Math.min(cap1, Math.max(Math.ceil(people / 2), people - cap2));
+  return [{ table: t1, guests: a }, { table: t2, guests: people - a }];
+}
+
+/** Вэбсайтад бүртгэгдсэн захиалгын Telegram мэдэгдэл. parts — API-ийн booking хариунууд */
+export function formatOnlineBookingNotification(b, parts) {
+  const lines = [`🎟 <b>Шинэ захиалга — вэбсайтад бүртгэгдлээ</b>`, ''];
+  for (const p of parts) {
+    lines.push(`<b>${escapeHtml(p.reference)}</b> · ${pad(p.table)} · ${p.guests} хүн · ${escapeHtml(p.amountText || formatMoney(Number(p.amount)))}`);
+    if (p.transferNote) lines.push(`  Гүйлгээний утга: «${escapeHtml(p.transferNote)}»`);
+  }
+  lines.push('', `Нэр: <b>${escapeHtml(b.name)}</b>`, `Утас: <b>${escapeHtml(b.phone)}</b>`);
+  if (b.customerName) lines.push(`Facebook: ${escapeHtml(b.customerName)}`);
+  if (parts[0]?.heldUntilText) lines.push(`Төлөх хугацаа: ${escapeHtml(parts[0].heldUntilText)} хүртэл (суудал түгжигдсэн)`);
+  lines.push('', '👉 Төлбөр орж ирвэл вэбсайтын админаас баталгаажуулна уу. Хугацаандаа төлөгдөхгүй бол суудал автоматаар чөлөөлөгдөнө.');
   return lines.join('\n');
 }

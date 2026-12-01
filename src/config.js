@@ -3,7 +3,8 @@ const env = process.env;
 /** Тоон тохиргоо: буруу эсвэл хоосон бол анхны утгыг авна */
 const positive = (v, d) => (Number(v) > 0 ? Number(v) : d);
 
-const EVENT_PAGE_URL = 'https://www.itgelevent.mn/events/690fdd48-b2e6-42cc-8ea7-877a2b0c7d78';
+const EVENT_ID = '690fdd48-b2e6-42cc-8ea7-877a2b0c7d78';
+const EVENT_PAGE_URL = `https://www.itgelevent.mn/events/${EVENT_ID}`;
 
 export const config = {
   openaiApiKey: env.OPENAI_API_KEY,
@@ -36,11 +37,20 @@ export const config = {
   maxBookingsPerDay: 5,
 
   /**
-   * Вэбсайтын эвентийн хуудас: ширээний бүтцийг эндээс, захиалгыг <origin>/api/table-bookings?event=<id>-аас уншина.
-   * AVAILABILITY_URL=off бол зөвхөн /full жагсаалтаар ажиллана.
+   * ITGEL чатбот API: ширээний төлөв ба захиалга вэбсайтын системд шууд бүртгэгдэнэ.
+   * Түлхүүрийг ITGEL өгнө — зөвхөн env-д (Vercel → Settings → Environment Variables), git-д бүү оруул.
+   * Түлхүүргүй бол бот вэбсайтын нийтийн хуудаснаас төлөв уншиж, захиалгыг менежерт (Telegram) дамжуулна.
+   */
+  itgelApiKey: env.ITGEL_API_KEY || '',
+  itgelApiBase: (env.ITGEL_API_BASE || 'https://www.itgelevent.mn/api/chatbot').replace(/\/$/, ''),
+  itgelEventId: env.ITGEL_EVENT_ID || EVENT_ID,
+
+  /**
+   * Вэбсайтын эвентийн хуудас (түлхүүргүй үед, эсвэл API унавал): ширээний бүтцийг эндээс, захиалгыг <origin>/api/table-bookings?event=<id>-аас уншина.
+   * AVAILABILITY_URL=off бол сайтаас огт уншихгүй, зөвхөн /full жагсаалтаар ажиллана (тестэд).
    */
   availabilityUrl: env.AVAILABILITY_URL === 'off' ? '' : (env.AVAILABILITY_URL || EVENT_PAGE_URL),
-  /** Сайтын захиалгын API-ийн хариуг хэдэн секунд санах вэ */
+  /** Ширээний төлвийг хэдэн секунд санах вэ */
   availabilityCacheSec: positive(env.AVAILABILITY_CACHE_SEC, 30),
 };
 

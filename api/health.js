@@ -16,6 +16,7 @@ export async function GET() {
     telegram: Boolean(config.telegramBotToken && config.telegramChatId),
     telegramAdmin: Boolean(config.telegramWebhookSecret),
     publicBaseUrl: Boolean(config.publicBaseUrl),
+    itgelApi: Boolean(config.itgelApiKey), // false бол захиалга вэбсайтад биш, менежерт (Telegram) очно
   };
   const ok = redis === 'ok' && status.openai && status.facebook && status.telegram;
   return Response.json({ ok, ...status }, { status: ok ? 200 : 503, headers: { 'Cache-Control': 'no-store' } });

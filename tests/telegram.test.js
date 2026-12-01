@@ -61,11 +61,15 @@ test('admin: өөр чатаас ирсэн командыг үл тооно', a
 });
 
 test('admin: /full, /free, /tables', async () => {
-  assert.match(await handleUpdate(update('/full 3, №4 99 abc')), /№03, №04, №07/);
-  assert.deepEqual(await getFullTables(), [3, 4, 7, 8, 9, 16, 22, 23, 24]);
-  assert.match(await handleUpdate(update('/free@GanganBot 3 7')), /№03, №07 нээгдлээ/);
-  assert.deepEqual(await getFullTables(), [4, 8, 9, 16, 22, 23, 24]);
-  assert.match(await handleUpdate(update('/tables')), /№04, №08/);
+  // /full жагсаалт зөвхөн админы нэмсэн ширээнүүд — сайтаас уншсан төлөв дээр нэмэгдэнэ
+  assert.match(await handleUpdate(update('/full 3, №4 99 abc')), /\/full жагсаалт: №03, №04 \(/);
+  assert.deepEqual(await getFullTables(), [3, 4]);
+  assert.match(await handleUpdate(update('/free@GanganBot 3 7')), /хаслаа: №03, №07\. \/full жагсаалт: №04 /);
+  assert.deepEqual(await getFullTables(), [4]);
+  // сайт уншигдахгүй (тестэд off) үед: анхны дүүрсэн ширээнүүд + /full
+  const tables = await handleUpdate(update('/tables'));
+  assert.match(tables, /дүүрсэн №04, №07–09, №16/);
+  assert.match(tables, /\/full жагсаалт: №04$/);
   assert.match(await handleUpdate(update('/full')), /Жишээ/);
   assert.match(await handleUpdate(update('/help')), /\/full/);
   assert.equal(await handleUpdate(update('сайн уу')), null);

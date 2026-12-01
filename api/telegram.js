@@ -2,15 +2,15 @@ import crypto from 'node:crypto';
 import { config } from '../src/config.js';
 import { sendTelegram } from '../src/telegram.js';
 import { formatMoney, pad, escapeHtml } from '../src/booking.js';
-import { getFullTables, getRecentBookings, setFullTables } from '../src/store.js';
+import { getManualFullTables, getRecentBookings, setFullTables } from '../src/store.js';
 import { describeAvailability, getAvailability } from '../src/availability.js';
 
 const HELP = `<b>Ганган Өвөл бот — командууд</b>
-Бот ширээний төлөвийг вэбсайтаас автоматаар уншдаг.
+Бот ширээний төлөвийг вэбсайтаас автоматаар уншиж, захиалгыг вэбсайтын системд шууд бүртгэдэг.
 /full 7 8 9 — сайтад сул байсан ч ботод дүүрсэн гэж тооцуулах
 /free 7 — /full-ээр нэмснийг хасах
 /tables — одоогийн төлөв (сайт + /full)
-/bookings — сүүлийн 10 захиалгын хүсэлт`;
+/bookings — чатаар ирсэн сүүлийн 10 захиалга`;
 
 /** Telegram бүлгээс ирэх админ командууд */
 export async function POST(request) {
@@ -47,27 +47,29 @@ export async function handleUpdate(update) {
   switch (cmd) {
     case '/full': {
       if (!nums.length) return 'Жишээ: /full 7 8 9';
-      const list = await setFullTables([...(await getFullTables()), ...nums]);
-      return `✅ Дүүрсэн ширээ: ${formatTables(list)}`;
+      const list = await setFullTables([...(await getManualFullTables()), ...nums]);
+      return `✅ /full жагсаалт: ${formatTables(list)} (сайтын дүүрсэн ширээн дээр нэмэгдэнэ)`;
     }
     case '/free': {
       if (!nums.length) return 'Жишээ: /free 7';
-      const list = await setFullTables((await getFullTables()).filter((t) => !nums.includes(t)));
-      return `✅ ${nums.map(pad).join(', ')} нээгдлээ. Дүүрсэн ширээ: ${formatTables(list)}`;
+      const list = await setFullTables((await getManualFullTables()).filter((t) => !nums.includes(t)));
+      return `✅ /full жагсаалтаас хаслаа: ${nums.map(pad).join(', ')}. /full жагсаалт: ${formatTables(list)} (сайтад дүүрсэн ширээ дүүрсэн хэвээр)`;
     }
     case '/tables': {
-      const [av, manual] = await Promise.all([getAvailability(), getFullTables()]);
-      const head = av.source === 'live'
-        ? '<b>Ширээний төлөв</b> (вэбсайтаас)'
-        : '<b>Ширээний төлөв</b> ⚠️ вэбсайтаас уншиж чадсангүй, зөвхөн /full жагсаалт';
+      const [av, manual] = await Promise.all([getAvailability(), getManualFullTables()]);
+      const head = av.source !== 'live'
+        ? '<b>Ширээний төлөв</b> ⚠️ вэбсайтаас уншиж чадсангүй — 11/30-ны дүүрсэн ширээнүүд + /full жагсаалт'
+        : av.site.via === 'chatbot-api'
+          ? '<b>Ширээний төлөв</b> (вэбсайтын захиалгын системээс)'
+          : '<b>Ширээний төлөв</b> (вэбсайтын хуудаснаас — ⚠️ чатбот API ажиллахгүй байна)';
       const warn = av.site?.warnings.length ? `\n⚠️ Сайт ба бот зөрж байна: ${escapeHtml(av.site.warnings.join('; '))}` : '';
       return `${head}\n${escapeHtml(describeAvailability(av))}\n/full жагсаалт: ${formatTables(manual)}${warn}`;
     }
     case '/bookings': {
       const list = await getRecentBookings(10);
-      if (!list.length) return 'Одоогоор чатаар ирсэн захиалгын хүсэлт алга.';
-      return ['<b>Сүүлийн хүсэлтүүд</b>', ...list.map((b) =>
-        `#${escapeHtml(b.id)} · ${b.tables.map(pad).join(', ')} · ${b.people} хүн · ${formatMoney(b.total)} · ${escapeHtml(b.phone)}${b.notified ? '' : ' ⚠️мэдэгдэл очоогүй'}`,
+      if (!list.length) return 'Одоогоор чатаар ирсэн захиалга алга.';
+      return ['<b>Чатаар ирсэн сүүлийн захиалгууд</b> (🌐 вэбсайтад бүртгэгдсэн, 📞 менежер залгах)', ...list.map((b) =>
+        `${b.source === 'website' ? '🌐' : '📞'} ${escapeHtml((b.references || ['#' + b.id]).join(', '))} · ${b.tables.map(pad).join(', ')} · ${b.people} хүн · ${formatMoney(b.total)} · ${b.name ? `${escapeHtml(b.name)} ` : ''}${escapeHtml(b.phone)}${b.notified ? '' : ' ⚠️мэдэгдэл очоогүй'}`,
       )].join('\n');
     }
     case '/start':

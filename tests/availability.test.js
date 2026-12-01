@@ -179,10 +179,12 @@ test('/api/tables: сайтын түүхий өгөгдөл ба ботын ой
     assert.equal(res.headers.get('cache-control'), 'no-store');
     const j = await res.json();
     assert.match(j.source, /^live/);
-    assert.equal(j.sources.occupancy, 'https://site.test/api/table-bookings?event=ev-1');
+    assert.equal(j.sources.website.occupancy, 'https://site.test/api/table-bookings?event=ev-1');
+    assert.equal(j.sources.chatbotApi, null); // тестэд ITGEL_API_KEY байхгүй
+    assert.equal(j.onlineBooking, false);
     assert.equal(j.tables.length, 40);
-    assert.deepEqual(j.tables[16], { table: 17, zone: 'A', bot: '5 сул суудал', site: { seats: 10, capacity: 12, booked: 5, whole: false } });
-    assert.deepEqual(j.tables[0].site, { seats: 10, capacity: 12, booked: 0, whole: false });
+    assert.deepEqual(j.tables[16], { table: 17, zone: 'A', bot: '5 сул суудал', site: { status: 'partial', seats: 10, capacity: 12, booked: 5, maxGuests: 5 } });
+    assert.deepEqual(j.tables[0].site, { status: 'empty', seats: 10, capacity: 12, booked: 0, maxGuests: 12 });
     assert.equal(j.tables[6].bot, 'дүүрсэн');
     assert.equal(j.tables[6].manualFull, true);
     assert.match(j.botPrompt[0], /ОДООГИЙН төлөв/);

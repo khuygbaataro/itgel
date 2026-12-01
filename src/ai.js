@@ -30,15 +30,28 @@ export const TOOLS = [
   {
     type: 'function',
     name: 'submit_booking_request',
-    description: 'Захиалгын хүсэлтийг бүртгэж менежерт мэдэгдэнэ. Зөвхөн хэрэглэгч ширээ, хүний тоо, утсаа өгч, нэгтгэлийг "тийм/зөв" гэж баталгаажуулсны ДАРАА дууд.',
+    description: 'Ширээг захиална (хариуд юу болсныг хэлнэ). Зөвхөн хэрэглэгч ширээ, хүний тоо, нэр, утсаа өгч, нэгтгэлийг "тийм/зөв" гэж баталгаажуулсны ДАРАА нэг л удаа дууд.',
     parameters: {
       type: 'object',
       properties: {
         tables: tablesSchema,
         people: { type: 'integer', description: 'Нийт хүний тоо' },
+        name: { type: 'string', description: 'Захиалагчийн нэр, хэрэглэгчийн хэлснээр (вэбсайтад энэ нэрээр бүртгэгдэнэ)' },
         phone: { type: 'string', description: 'Хэрэглэгчийн утасны дугаар, бичсэнээр нь' },
       },
-      required: ['tables', 'people', 'phone'],
+      required: ['tables', 'people', 'name', 'phone'],
+      additionalProperties: false,
+    },
+    strict: true,
+  },
+  {
+    type: 'function',
+    name: 'check_booking_status',
+    description: 'Захиалгын кодоор (жишээ нь ITG07-4321) төлөв шалгана: төлбөр хүлээгдэж байна / баталгаажсан / цуцлагдсан.',
+    parameters: {
+      type: 'object',
+      properties: { reference: { type: 'string', description: 'Захиалгын код' } },
+      required: ['reference'],
       additionalProperties: false,
     },
     strict: true,

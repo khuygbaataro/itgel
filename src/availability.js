@@ -1,11 +1,15 @@
 import { config, TABLES } from './config.js';
-import { getFullTables } from './store.js';
+import { getManualFullTables } from './store.js';
 import { pad } from './booking.js';
+import { getItgelClient } from './itgel.js';
 
 /**
  * Ширээний одоогийн төлөвийг вэбсайтын (itgelevent.mn) захиалгын системээс уншина.
  *
- * Сайт 2 эх сурвалжтай:
+ * Үндсэн эх сурвалж: ITGEL чатбот API — GET /tables?event=<id> (ITGEL_API_KEY хэрэгтэй).
+ *   Ширээ бүрт status (empty | partial | full) ба guests {min, max} (шинэ захиалгын хүний тооны хязгаар, full үед null).
+ *
+ * Нөөц (түлхүүргүй эсвэл API унавал) — вэбсайтын нийтийн 2 эх сурвалж:
  *  1) Ширээний бүтэц — эвентийн хуудасны өгөгдөлд (Next.js):
  *     {"id":"<uuid>","label":"17","zone":"A","minGuests":2,"seats":10,"capacity":12,"seatPrice":440000}
  *     Бараг өөрчлөгддөггүй тул 1 цаг санана.
@@ -15,11 +19,12 @@ import { pad } from './booking.js';
  * Сул суудлын дүрэм нь сайтын өөрийн кодтой (bookableRange) яг ижил:
  *   whole → дүүрсэн; эс бөгөөс сул = booked ? seats − booked : capacity; сул < minGuests бол дүүрсэн.
  *
- * Үүнийг Telegram-ын /full жагсаалттай нэгтгэнэ. Сайт уншигдахгүй бол зөвхөн /full жагсаалт.
+ * Үүнийг админы /full жагсаалттай нэгтгэнэ. Сайт огт уншигдахгүй бол /full жагсаалт (эсвэл анхны дүүрсэн ширээнүүд).
  *
- * @typedef {{table: number, id: string, zone: string, minGuests: number, seats: number, capacity: number, seatPrice: number}} SiteTable
- * @typedef {{source: 'live'|'manual', fetchedAt: number|null, full: number[], seatsLeft: Record<number, number>,
- *   manual: number[], site?: {tables: SiteTable[], occupancy: Record<string, {booked: number, whole: boolean}>, warnings: string[]}, error?: string}} Availability
+ * @typedef {{table: number, id: string, zone: string, minGuests: number, seats: number, capacity: number, seatPrice: number}} LayoutTable
+ * @typedef {{table: number, zone: string, seats: number, capacity: number, booked: number, status: 'empty'|'partial'|'full', maxGuests: number, seatPrice: number}} SiteTable
+ * @typedef {{source: 'live'|'manual', fetchedAt: number|null, full: number[], seatsLeft: Record<number, number>, manual: number[],
+ *   site?: {via: 'chatbot-api'|'website', tables: SiteTable[], warnings: string[], apiError?: string}, error?: string}} Availability
  * full — захиалах боломжгүй ширээнүүд; seatsLeft — хэсэгчлэн захиалагдсан ширээнд үлдсэн суудал (захиалж болох дээд хүн).
  */
 
@@ -59,24 +64,65 @@ export function bookableMax(t, occ) {
   return left >= t.minGuests ? left : 0;
 }
 
-/** Бүтэц + захиалгаас ботын төлөв гаргана. Ботын үнэ, бүстэй зөрвөл анхааруулга нэмнэ. */
-export function computeAvailability(layout, occupancy) {
+/** Ширээ бүрийн төлвөөс (SiteTable) ботын төлөв. Ботын бүс, үнэтэй зөрвөл анхааруулга. */
+function summarize(tables) {
   const full = [];
   const seatsLeft = {};
   const warnings = [];
-  for (const t of layout) {
-    const max = bookableMax(t, occupancy[t.id]);
-    if (max === 0) full.push(t.table);
-    else if (max < t.capacity) seatsLeft[t.table] = max;
+  for (const t of tables) {
+    if (t.maxGuests === 0) full.push(t.table);
+    else if (t.maxGuests < t.capacity) seatsLeft[t.table] = t.maxGuests;
 
     const zone = Object.entries(TABLES.zones).find(([, z]) => t.table >= z.from && t.table <= z.to);
     if (!zone || zone[0] !== t.zone) warnings.push(`${pad(t.table)}: сайтад ${t.zone} бүс, ботод ${zone?.[0] ?? '?'} бүс`);
     else if (t.seatPrice && t.seatPrice !== zone[1].price) warnings.push(`${pad(t.table)}: сайтад ${t.seatPrice}₮, ботод ${zone[1].price}₮`);
   }
+  return { full: full.sort((a, b) => a - b), seatsLeft, warnings };
+}
+
+/** Бүтэц + захиалгаас (вэбсайтын нийтийн өгөгдөл) ботын төлөв гаргана. */
+export function computeAvailability(layout, occupancy) {
+  const tables = layout.map((t) => {
+    const occ = occupancy[t.id];
+    const maxGuests = bookableMax(t, occ);
+    const booked = occ?.booked || 0;
+    return {
+      table: t.table, zone: t.zone, seats: t.seats, capacity: t.capacity, booked,
+      status: maxGuests === 0 ? 'full' : booked ? 'partial' : 'empty', maxGuests, seatPrice: t.seatPrice,
+    };
+  });
+  const r = summarize(tables);
   const known = new Set(layout.map((t) => t.id));
   const unknown = Object.keys(occupancy).filter((id) => !known.has(id));
-  if (unknown.length) warnings.push(`бүтцэд байхгүй ${unknown.length} ширээний захиалга ирлээ`);
-  return { full, seatsLeft, warnings };
+  if (unknown.length) r.warnings.push(`бүтцэд байхгүй ${unknown.length} ширээний захиалга ирлээ`);
+  return { ...r, tables };
+}
+
+/** Чатбот API-ийн GET /tables хариунаас ботын төлөв. 40 ширээ бүрэн ирээгүй бол алдаа шиднэ. */
+export function fromChatbotTables(body) {
+  const byNo = new Map();
+  for (const t of Array.isArray(body?.tables) ? body.tables : []) {
+    const table = Number(t?.label);
+    if (!Number.isInteger(table) || table < 1 || table > TABLES.count || byNo.has(table)) continue;
+    const capacity = Number.isFinite(t.capacity) ? t.capacity : TABLES.maxPerTable;
+    const max = Number(t.guests?.max);
+    const maxGuests = t.status === 'full' || !t.guests || !Number.isFinite(max) ? 0 : Math.min(max, capacity);
+    byNo.set(table, {
+      table,
+      zone: String(t.zone),
+      seats: Number.isFinite(t.seats) ? t.seats : 10,
+      capacity,
+      booked: Number(t.booked) || 0,
+      status: maxGuests === 0 ? 'full' : t.status === 'partial' ? 'partial' : 'empty',
+      maxGuests,
+      seatPrice: Number(t.seatPrice) || 0,
+    });
+  }
+  if (byNo.size !== TABLES.count) {
+    throw new Error(`чатбот API-аас ${byNo.size}/${TABLES.count} ширээ л ирлээ`);
+  }
+  const tables = [...byNo.values()].sort((a, b) => a.table - b.table);
+  return { ...summarize(tables), tables };
 }
 
 /** Эвентийн хуудасны URL-аас захиалгын API-ийн URL */
@@ -88,6 +134,7 @@ export function occupancyUrl(pageUrl) {
 
 let layoutCache = null; // { at, url, data }
 let occCache = null; // { at, url, data }
+let apiCache = null; // { at, data }
 
 const HEADERS = { 'user-agent': 'itgel-messenger-bot/1.0' };
 
@@ -115,8 +162,37 @@ async function fetchOccupancy(fetchImpl, url, now) {
   return data;
 }
 
-/** Сайтаас бүтэц, захиалгыг уншиж ботын төлөв гаргана. Алдаа гарвал шиднэ. */
-export async function fetchLiveAvailability({ fetchImpl = globalThis.fetch, now = Date.now(), url = config.availabilityUrl } = {}) {
+/** Чатбот API-аас (availabilityCacheSec санана) */
+async function fetchFromApi(itgel, now) {
+  if (apiCache && now - apiCache.at < config.availabilityCacheSec * 1000) return apiCache;
+  const data = fromChatbotTables(await itgel.tables());
+  apiCache = { at: now, data };
+  return apiCache;
+}
+
+/**
+ * Ширээний бодит төлөв: эхлээд чатбот API, болохгүй бол вэбсайтын нийтийн хуудас. Хоёулаа болохгүй бол алдаа шиднэ.
+ * @param {{itgel?: import('./itgel.js').ItgelClient|null, fetchImpl?: typeof fetch, now?: number, url?: string}} [opts]
+ */
+export async function fetchLiveAvailability({ itgel = null, fetchImpl = globalThis.fetch, now = Date.now(), url = config.availabilityUrl } = {}) {
+  let apiError;
+  if (itgel) {
+    try {
+      const { at, data } = await fetchFromApi(itgel, now);
+      return { ...data, via: 'chatbot-api', fetchedAt: at };
+    } catch (err) {
+      apiError = err.message;
+      console.error('[availability] чатбот API-аас уншиж чадсангүй:', err.message);
+      if (!url) throw err;
+    }
+  }
+  if (!url) throw new Error('ширээний төлөв унших эх сурвалж тохируулаагүй');
+  const site = await fetchWebsiteAvailability(fetchImpl, now, url);
+  return { ...site, via: 'website', ...(apiError ? { apiError } : {}) };
+}
+
+/** Вэбсайтын нийтийн хуудаснаас бүтэц, захиалгыг уншина. Алдаа гарвал шиднэ. */
+async function fetchWebsiteAvailability(fetchImpl, now, url) {
   // allSettled: нэг нь унасан ч нөгөөг нь дуустал хүлээнэ (ард үлдсэн хүсэлт дараа нь cache-г өөрчлөхгүй)
   const [l, o] = await Promise.allSettled([
     fetchLayout(fetchImpl, url, now),
@@ -124,13 +200,13 @@ export async function fetchLiveAvailability({ fetchImpl = globalThis.fetch, now 
   ]);
   if (l.status === 'rejected') throw l.reason;
   if (o.status === 'rejected') throw o.reason;
-  const layout = l.value;
-  const occupancy = o.value;
-  return { ...computeAvailability(layout, occupancy), layout, occupancy, fetchedAt: occCache?.at ?? now };
+  return { ...computeAvailability(l.value, o.value), fetchedAt: occCache?.at ?? now };
 }
 
+/** Захиалга хийсэн, ширээ дүүрсэн гэх мэт үед дараагийн уншилтыг шинээр хийлгэнэ */
 export function clearAvailabilityCache({ layout = true } = {}) {
   occCache = null;
+  apiCache = null;
   if (layout) layoutCache = null;
 }
 
@@ -138,32 +214,44 @@ export function clearAvailabilityCache({ layout = true } = {}) {
  * Ботод хэрэглэх ширээний төлөв. Хэзээ ч алдаа шидэхгүй.
  * @returns {Promise<Availability>}
  */
-export async function getAvailability({ fetchImpl, now = Date.now() } = {}) {
-  const manual = await getFullTables().catch((err) => {
-    console.error('[store] дүүрсэн ширээ уншиж чадсангүй:', err);
-    return [...TABLES.defaultFullTables];
-  });
+export async function getAvailability({ itgel = getItgelClient(), fetchImpl, now = Date.now() } = {}) {
+  // Сайт уншигдахгүй үед: сүүлд мэдэгдэж байсан дүүрсэн ширээнүүд (TABLES.defaultFullTables) + админы /full жагсаалт
+  const manualFallback = async () => {
+    const explicit = await getManualFullTables().catch((err) => {
+      console.error('[store] дүүрсэн ширээ уншиж чадсангүй:', err);
+      return [];
+    });
+    return [...new Set([...TABLES.defaultFullTables, ...explicit])].sort((a, b) => a - b);
+  };
 
-  if (!config.availabilityUrl) {
-    return { source: 'manual', fetchedAt: null, full: [...manual], seatsLeft: {}, manual, error: 'AVAILABILITY_URL=off' };
+  if (!itgel && !config.availabilityUrl) {
+    const manual = await manualFallback();
+    return { source: 'manual', fetchedAt: null, full: [...manual], seatsLeft: {}, manual, error: 'ширээний төлөв унших эх сурвалж тохируулаагүй' };
   }
-  try {
-    const live = await fetchLiveAvailability({ fetchImpl, now });
-    if (live.warnings.length) console.warn('[availability] сайт ба бот зөрж байна:', live.warnings.join('; '));
-    const full = [...new Set([...live.full, ...manual])].sort((a, b) => a - b);
-    const seatsLeft = Object.fromEntries(Object.entries(live.seatsLeft).filter(([t]) => !full.includes(Number(t))));
-    return {
-      source: 'live',
-      fetchedAt: live.fetchedAt,
-      full,
-      seatsLeft,
-      manual,
-      site: { tables: live.layout, occupancy: live.occupancy, warnings: live.warnings },
-    };
-  } catch (err) {
-    console.error('[availability] сайтаас ширээний төлөв уншиж чадсангүй:', err.message);
-    return { source: 'manual', fetchedAt: null, full: [...manual], seatsLeft: {}, manual, error: err.message };
+  // Сайтаас уншиж чадвал зөвхөн админы өөрөө тавьсан /full жагсаалтыг нэмнэ (анхны жагсаалт сайттай зөрөхгүй)
+  const [liveResult, explicit] = await Promise.allSettled([
+    fetchLiveAvailability({ itgel, fetchImpl, now }),
+    getManualFullTables(),
+  ]);
+  if (liveResult.status === 'rejected') {
+    const error = liveResult.reason?.message || String(liveResult.reason);
+    console.error('[availability] ширээний төлөв уншиж чадсангүй:', error);
+    const manual = await manualFallback();
+    return { source: 'manual', fetchedAt: null, full: [...manual], seatsLeft: {}, manual, error };
   }
+  const live = liveResult.value;
+  const manual = explicit.status === 'fulfilled' ? explicit.value : [];
+  if (live.warnings.length) console.warn('[availability] сайт ба бот зөрж байна:', live.warnings.join('; '));
+  const full = [...new Set([...live.full, ...manual])].sort((a, b) => a - b);
+  const seatsLeft = Object.fromEntries(Object.entries(live.seatsLeft).filter(([t]) => !full.includes(Number(t))));
+  return {
+    source: 'live',
+    fetchedAt: live.fetchedAt,
+    full,
+    seatsLeft,
+    manual,
+    site: { via: live.via, tables: live.tables, warnings: live.warnings, ...(live.apiError ? { apiError: live.apiError } : {}) },
+  };
 }
 
 /** [1,2,3,5] → "№01–03, №05" */
