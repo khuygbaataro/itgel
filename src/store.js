@@ -114,12 +114,12 @@ export async function isPaused(psid, s = getStore()) { return (await s.get(pause
 
 /**
  * Page-ийн ажилтан чатад бичлээ: ботыг `seconds` хугацаанд зогсооно (бичих бүрт дахин тоологдоно).
- * Ажилтан энэ чатад шинээр орж ирсэн бол true (тэр үед л "ажилтан нэмэгдлээ" гэж мэдэгдэнэ).
+ * Ажилтан энэ чатад шинээр орж ирсэн бол true (log-д ашиглана).
  */
 export async function markAgentActive(psid, seconds = config.agentPauseMinutes * 60, s = getStore()) {
   const ttl = Math.round(seconds);
   const now = Date.now();
-  const joined = await s.setIfAbsent(agentKey(psid), now, ttl); // атомар: зэрэг ирсэн echo-оос нэг л удаа мэдэгдэнэ
+  const joined = await s.setIfAbsent(agentKey(psid), now, ttl); // атомар: зэрэг ирсэн echo-оос нэг нь л "шинээр орлоо" гэж тооцогдоно
   if (!joined) await s.set(agentKey(psid), now, ttl);
   await s.set(pauseKey(psid), { since: now, by: 'agent' }, ttl);
   return joined;

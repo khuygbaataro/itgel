@@ -12,7 +12,7 @@ const { verifySignature } = await import('../src/signature.js');
 const { splitText } = await import('../src/messenger.js');
 const { buildInstructions } = await import('../src/prompt.js');
 const { generateReply } = await import('../src/ai.js');
-const { handleMessagingEvent, PAYLOADS, AGENT_JOINED_TEXT } = await import('../src/bot.js');
+const { handleMessagingEvent, PAYLOADS } = await import('../src/bot.js');
 const store = await import('../src/store.js');
 const { GET, POST } = await import('../api/webhook.js');
 
@@ -264,7 +264,7 @@ test('ботын өөрийн echo ботыг зогсоохгүй', async () =>
   assert.equal(m.log.length, 0);
 });
 
-test('ажилтан анх бичихэд бот зогсож, "ажилтан нэмэгдлээ" гэж ганц удаа хэлнэ', async () => {
+test('ажилтан бичихэд бот юу ч хэлэлгүй чимээгүй болно', async () => {
   const m = fakeMessenger();
   const reply = countingReply();
   await handleMessagingEvent(userMsg('u-ag', 'сайн уу'), { messenger: m, reply });
@@ -273,14 +273,14 @@ test('ажилтан анх бичихэд бот зогсож, "ажилтан 
   await handleMessagingEvent(agentEcho('u-ag', 'Сайн байна уу, би Сараа байна'), { messenger: m });
   assert.equal(await store.isPaused('u-ag'), true);
   await handleMessagingEvent(agentEcho('u-ag', 'Хэдүүлээ ирэх вэ?'), { messenger: m });
-  assert.deepEqual(m.texts(), ['бот хариулав', AGENT_JOINED_TEXT], 'мэдэгдэл ганц удаа');
+  assert.deepEqual(m.texts(), ['бот хариулав'], 'бот хэрэглэгчид юу ч бичихгүй');
 
   await handleMessagingEvent(userMsg('u-ag', '8 хүн'), { messenger: m, reply });
   assert.equal(reply.n, 1, 'ажилтан ярьж байхад AI дуудахгүй');
-  assert.equal(m.texts().length, 2);
+  assert.equal(m.texts().length, 1);
 
   const h = (await store.getHistory('u-ag')).map((x) => x.content);
-  assert.deepEqual(h.slice(-4), ['[Ажилтан] Сайн байна уу, би Сараа байна', AGENT_JOINED_TEXT, '[Ажилтан] Хэдүүлээ ирэх вэ?', '8 хүн']);
+  assert.deepEqual(h.slice(-3), ['[Ажилтан] Сайн байна уу, би Сараа байна', '[Ажилтан] Хэдүүлээ ирэх вэ?', '8 хүн']);
 });
 
 test('бот ажилтны сүүлчийн мессежээс 10 минутын дараа дахин хариулна', async (t) => {
@@ -303,14 +303,15 @@ test('бот ажилтны сүүлчийн мессежээс 10 минуты�
   t.mock.timers.setTime(t0 + 19 * min + 1000);
   await handleMessagingEvent(userMsg('u-slide', 'асуулт 3'), { messenger: m, reply });
   assert.equal(reply.n, 1, '10 мин өнгөрсний дараа бот хариулна');
-  assert.equal(m.texts().filter((x) => x === AGENT_JOINED_TEXT).length, 1);
+  assert.deepEqual(m.texts(), ['бот хариулав'], 'ажилтан орохдоо мэдэгдэл илгээгээгүй');
 
-  // Бот идэвхжсэний дараа ажилтан дахин орж ирвэл дахин мэдэгдэнэ
+  // Бот идэвхжсэний дараа ажилтан дахин бичвэл дахин чимээгүй болно
   await handleMessagingEvent(agentEcho('u-slide', 'Би буцаад ирлээ'), { messenger: m });
-  assert.equal(m.texts().filter((x) => x === AGENT_JOINED_TEXT).length, 2);
+  assert.equal(await store.isPaused('u-slide'), true);
+  assert.deepEqual(m.texts(), ['бот хариулав']);
 });
 
-test('давхар ирсэн болон зэрэг ирсэн ажилтны echo-оос нэг л мэдэгдэл', async () => {
+test('давхар ирсэн болон зэрэг ирсэн ажилтны echo бот зогсооно, юу ч илгээхгүй', async () => {
   const m = fakeMessenger();
   await handleMessagingEvent(agentEcho('u-agdup', 'сайн уу', 'mid-ag'), { messenger: m });
   await handleMessagingEvent(agentEcho('u-agdup', 'сайн уу', 'mid-ag'), { messenger: m });
@@ -319,7 +320,8 @@ test('давхар ирсэн болон зэрэг ирсэн ажилтны ec
 
   const m2 = fakeMessenger();
   await Promise.all([1, 2, 3].map((i) => handleMessagingEvent(agentEcho('u-agpar', `мессеж ${i}`), { messenger: m2 })));
-  assert.deepEqual(m2.texts(), [AGENT_JOINED_TEXT]);
+  assert.deepEqual(m2.texts(), []);
+  assert.equal(await store.isPaused('u-agpar'), true);
 });
 
 test('бот бодож байх хооронд ажилтан орвол ботын хариулт илгээгдэхгүй', async () => {
@@ -334,7 +336,7 @@ test('бот бодож байх хооронд ажилтан орвол бот
   await handleMessagingEvent(userMsg('u-agrace', 'үнэ хэд вэ'), { messenger: m, reply });
   await echo;
   assert.ok((await store.getHistory('u-agrace')).some((x) => x.content === '[Ажилтан] Би хариулъя'));
-  assert.deepEqual(m.texts(), [AGENT_JOINED_TEXT]);
+  assert.deepEqual(m.texts(), []);
 });
 
 test('захиалга бүртгэгдсэн үед ажилтан орсон ч хэрэглэгч захиалгын дугаараа авна', async () => {
@@ -351,8 +353,8 @@ test('захиалга бүртгэгдсэн үед ажилтан орсон �
   await handleMessagingEvent(userMsg('u-race2', 'тийм'), { messenger: m, reply, notify });
   await echo;
   assert.equal(notify.sent.length, 1);
-  assert.equal(m.texts()[0], AGENT_JOINED_TEXT);
-  assert.match(m.texts()[1], /#GU-/);
+  assert.equal(m.texts().length, 1);
+  assert.match(m.texts()[0], /#GU-/);
   assert.ok(!m.texts().includes('ботын текст'));
 });
 
@@ -367,7 +369,7 @@ test('менежер рүү шилжүүлсний дараа ажилтан б�
   assert.equal(await store.isPaused('u-h2'), true, 'ажилтан бичээгүй бол хүлээсээр');
 
   await handleMessagingEvent(agentEcho('u-h2', 'Сайн байна уу'), { messenger: m });
-  assert.equal(m.texts().at(-1), AGENT_JOINED_TEXT);
+  assert.equal(m.texts().length, 1, 'зөвхөн менежер рүү шилжүүлсэн текст');
   t.mock.timers.setTime(t0 + 71 * 60_000);
   assert.equal(await store.isPaused('u-h2'), false);
 });

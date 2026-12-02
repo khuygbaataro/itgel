@@ -28,8 +28,6 @@ export const PAYLOADS = {
 const WELCOME = 'Сайн байна уу 😊 Ганган Өвөл шинэ жилийн цэнгүүнд оролцох уу?';
 const HANDOFF_TEXT = `За, манай менежер удахгүй танд хариулна 🙏 Яаралтай бол ${EVENT.phones[0]} руу залгаарай.`;
 const RESUME_TEXT = 'Сайн байна уу 😊 Юугаар туслах вэ?';
-/** Page-ийн ажилтан чатад анх бичих үед хэрэглэгчид илгээнэ */
-export const AGENT_JOINED_TEXT = 'Манай ажилтан чатанд нэмэгдлээ 🙂';
 const ERROR_TEXT = `Уучлаарай, түр саатал гарлаа 🙏 Дахиад бичээд үзээрэй, эсвэл ${EVENT.phones[0]} руу залгаарай.`;
 
 /**
@@ -75,9 +73,9 @@ export async function handleMessagingEvent(evt, deps) {
 
 /**
  * Ажилтан Page inbox-оос хэрэглэгчид бичлээ. Бот ажилтны сүүлчийн мессежээс хойш
- * config.agentPauseMinutes минут чимээгүй байна. Анх орж ирэхэд хэрэглэгчид мэдэгдэнэ.
+ * config.agentPauseMinutes минут чимээгүй байна. Хэрэглэгчид юу ч мэдэгдэхгүй — зүгээр л чимээгүй болно.
  */
-async function handleAgentEcho(evt, { messenger }) {
+async function handleAgentEcho(evt) {
   const message = evt.message;
   const fromBot = message.metadata === BOT_METADATA || (config.fbAppId && String(message.app_id) === String(config.fbAppId));
   const psid = evt.recipient?.id;
@@ -87,18 +85,12 @@ async function handleAgentEcho(evt, { messenger }) {
   // Ботыг шууд зогсооно (түгжээ хүлээхгүй) — бот яг одоо хариулт бэлдэж байвал тэр хариулт илгээгдэхгүй
   const joined = await markAgentActive(psid);
   console.log(`[agent] ${psid}: ажилтан ${joined ? 'чатад орлоо' : 'бичлээ'}, бот ${config.agentPauseMinutes} мин чимээгүй`);
-  if (joined) {
-    await messenger.sendText(psid, AGENT_JOINED_TEXT).catch((err) => console.error('[agent] мэдэгдэл илгээж чадсангүй:', err.message));
-  }
 
   // Ажилтны бичснийг түүхэнд хадгална — бот дахин идэвхжихэд юу ярьсныг мэдэж байна
-  const lines = [];
-  if (message.text) lines.push({ role: 'assistant', content: `[Ажилтан] ${message.text.slice(0, 2000)}` });
-  if (joined) lines.push({ role: 'assistant', content: AGENT_JOINED_TEXT });
-  if (!lines.length) return;
+  if (!message.text) return;
   const release = await acquireUserLock(psid, { waitMs: 60000 });
   try {
-    await appendHistory(psid, lines);
+    await appendHistory(psid, [{ role: 'assistant', content: `[Ажилтан] ${message.text.slice(0, 2000)}` }]);
   } finally {
     await release().catch(() => {});
   }
